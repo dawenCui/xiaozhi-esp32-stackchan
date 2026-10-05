@@ -86,6 +86,8 @@ public:
         if (yaw_deg > 45) yaw_deg = 45;
         if (pitch_deg < 5) pitch_deg = 5;
         if (pitch_deg > 60) pitch_deg = 60;
+        current_yaw_ = yaw_deg;
+        current_pitch_ = pitch_deg;
         int yaw_pos = 460 + yaw_deg * 16 / 5;
         int pitch_pos = 620 + pitch_deg * 16 / 5;
         bus_.WritePos(1, yaw_pos, time_ms, 0);
@@ -113,6 +115,8 @@ public:
     void Tilt();
 
     bool IsAnimating() const { return anim_running_; }
+    int CurrentYaw() const { return current_yaw_; }
+    int CurrentPitch() const { return current_pitch_; }
 
 private:
     static void IdleScanCb(void* arg) {
@@ -126,6 +130,8 @@ private:
     esp_timer_handle_t idle_timer_ = nullptr;
     bool scan_running_ = false;
     volatile bool anim_running_ = false;
+    int current_yaw_ = 0;
+    int current_pitch_ = 30;
 };
 
 
@@ -138,13 +144,14 @@ struct ServoAnimCtx {
 void StackChanServo::Nod() {
     if (anim_running_) return;
     anim_running_ = true;
-    auto* ctx = new ServoAnimCtx{this, 90, 30};
+    PauseScan();
+    auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
     xTaskCreatePinnedToCore([](void* arg) {
         auto* c = static_cast<ServoAnimCtx*>(arg);
         auto* s = c->servo;
         int y = c->base_yaw, p = c->base_pitch;
-        s->MoveTo(y, p - 10, 200);
-        vTaskDelay(pdMS_TO_TICKS(250));
+        s->MoveTo(y, p - 10, 400);
+        vTaskDelay(pdMS_TO_TICKS(450));
         s->MoveTo(y, p + 5, 200);
         vTaskDelay(pdMS_TO_TICKS(250));
         s->MoveTo(y, p - 8, 200);
@@ -152,6 +159,7 @@ void StackChanServo::Nod() {
         s->MoveTo(y, p, 300);
         vTaskDelay(pdMS_TO_TICKS(300));
         s->anim_running_ = false;
+        s->ResumeScan();
         delete c;
         vTaskDelete(nullptr);
     }, "nod", 2048, ctx, 2, nullptr, 1);
@@ -160,13 +168,14 @@ void StackChanServo::Nod() {
 void StackChanServo::Shake() {
     if (anim_running_) return;
     anim_running_ = true;
-    auto* ctx = new ServoAnimCtx{this, 90, 30};
+    PauseScan();
+    auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
     xTaskCreatePinnedToCore([](void* arg) {
         auto* c = static_cast<ServoAnimCtx*>(arg);
         auto* s = c->servo;
         int y = c->base_yaw, p = c->base_pitch;
-        s->MoveTo(y - 15, p, 200);
-        vTaskDelay(pdMS_TO_TICKS(250));
+        s->MoveTo(y - 15, p, 400);
+        vTaskDelay(pdMS_TO_TICKS(450));
         s->MoveTo(y + 15, p, 200);
         vTaskDelay(pdMS_TO_TICKS(250));
         s->MoveTo(y - 10, p, 200);
@@ -174,6 +183,7 @@ void StackChanServo::Shake() {
         s->MoveTo(y, p, 300);
         vTaskDelay(pdMS_TO_TICKS(300));
         s->anim_running_ = false;
+        s->ResumeScan();
         delete c;
         vTaskDelete(nullptr);
     }, "shake", 2048, ctx, 2, nullptr, 1);
@@ -182,16 +192,18 @@ void StackChanServo::Shake() {
 void StackChanServo::Tilt() {
     if (anim_running_) return;
     anim_running_ = true;
-    auto* ctx = new ServoAnimCtx{this, 90, 30};
+    PauseScan();
+    auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
     xTaskCreatePinnedToCore([](void* arg) {
         auto* c = static_cast<ServoAnimCtx*>(arg);
         auto* s = c->servo;
         int y = c->base_yaw, p = c->base_pitch;
-        s->MoveTo(y + 10, p - 10, 400);
+        s->MoveTo(y + 10, p - 10, 500);
         vTaskDelay(pdMS_TO_TICKS(1500));
         s->MoveTo(y, p, 500);
         vTaskDelay(pdMS_TO_TICKS(500));
         s->anim_running_ = false;
+        s->ResumeScan();
         delete c;
         vTaskDelete(nullptr);
     }, "tilt", 2048, ctx, 2, nullptr, 1);

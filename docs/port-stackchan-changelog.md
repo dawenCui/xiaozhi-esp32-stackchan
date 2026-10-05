@@ -74,3 +74,22 @@ AddTool("self.camera.take_photo", ..., [](const PropertyList& properties) -> Too
 ```
 
 即使摄像头不可用，tool 也会注册（返回友好的错误信息），而不是直接跳过注册。
+
+---
+
+## 4. 舵机动画突兀转动修复
+
+**文件**：`main/boards/m5stack/core-s3/m5stack_core_s3.cc`
+
+**问题**：每次 AI 回答时，舵机猛地转头并点头，速度很快，非常突兀。
+
+**根因**：三个问题叠加：
+1. `Nod()`/`Shake()`/`Tilt()` 的动画起点硬编码为 `base_yaw=90`，被 `MoveTo` 的 clamp 截断到 45（最大值）。空闲扫描在 yaw=[-25, 25] 范围内，舵机需要从当前位置猛转到最右边
+2. 第一个 `MoveTo` 只给 200ms，大角度跳变在极短时间内完成
+3. 动画期间空闲扫描未暂停，扫描定时器与动画竞争控制权
+
+**修复**：
+1. 新增 `current_yaw_` / `current_pitch_` 成员，`MoveTo()` 时自动更新，记录舵机当前位置
+2. 动画起点改为 `CurrentYaw()` / `CurrentPitch()`，从当前位置开始动画
+3. 动画开始前调 `PauseScan()`，结束后调 `ResumeScan()`，避免扫描干扰
+4. 首帧 `MoveTo` 时间从 200ms 增加到 400ms，减小视觉突兀感
