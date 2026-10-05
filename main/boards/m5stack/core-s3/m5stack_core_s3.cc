@@ -59,8 +59,6 @@ static void Bmi270DelayUs(uint32_t period_us, void *intf_ptr) {
 
 #define TAG "M5StackCoreS3Board"
 
-class FaceTracker;
-
 class StackChanServo {
 public:
     bool Begin() {
@@ -110,8 +108,6 @@ public:
 
     void Center() { MoveTo(0, 30, 600); }
 
-    void SetFaceTracker(FaceTracker* ft) { tracker_ = ft; }
-
     void Nod();
     void Shake();
     void Tilt();
@@ -128,152 +124,10 @@ private:
 
     SCSCL bus_;
     esp_timer_handle_t idle_timer_ = nullptr;
-    FaceTracker* tracker_ = nullptr;
     bool scan_running_ = false;
     volatile bool anim_running_ = false;
 };
 
-class FaceTracker {
-    static constexpr int DS_W = 40;
-    static constexpr int DS_H = 30;
-public:
-    void Start(EspVideo* camera, StackChanServo* servo) {
-        camera_ = camera;
-        servo_ = servo;
-        if (!camera_ || !servo_) return;
-
-        memset(prev_frame_, 0, sizeof(prev_frame_));
-        paused_ = true;
-        xTaskCreatePinnedToCore(TaskFunc, "face_track", 4096, this, 1, &task_, 1);
-        ESP_LOGI("FaceTrack", "Started (paused until conversation)");
-    }
-
-    void Pause(bool resume_scan = true) {
-        if (!paused_) {
-            paused_ = true;
-            tracking_ = false;
-            if (resume_scan) servo_->ResumeScan();
-            ESP_LOGI("FaceTrack", "Paused (scan=%d)", resume_scan);
-        }
-    }
-
-    void Resume() {
-        if (paused_) {
-            paused_ = false;
-            has_prev_ = false;
-            servo_->PauseScan();
-            ESP_LOGI("FaceTrack", "Resumed");
-        }
-    }
-
-    bool IsPaused() const { return paused_; }
-    float GetYaw() const { return yaw_; }
-    float GetPitch() const { return pitch_; }
-
-private:
-    static void TaskFunc(void* arg) {
-        auto* self = static_cast<FaceTracker*>(arg);
-        while (true) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            if (self->paused_) continue;
-            self->Track();
-        }
-    }
-
-    void Track() {
-        uint8_t cur_frame[DS_W * DS_H];
-        int sum_x = 0, sum_y = 0, count = 0;
-
-        uint8_t* data = nullptr;
-        size_t len = 0;
-        uint16_t w = 0, h = 0;
-        uint32_t format = 0;
-        bool ok = camera_->GetFrameData(data, len, w, h, format);
-        if (!ok || !data || w == 0 || h == 0) {
-            camera_->ReleaseFrame();
-            return;
-        }
-
-        int sx = w / DS_W;
-        int sy = h / DS_H;
-        for (int dy = 0; dy < DS_H; dy++) {
-            for (int dx = 0; dx < DS_W; dx++) {
-                int src_offset = (dy * sy * w + dx * sx) * 2;
-                if ((size_t)src_offset >= len) { cur_frame[dy * DS_W + dx] = 0; continue; }
-                cur_frame[dy * DS_W + dx] = data[src_offset];
-            }
-        }
-
-        if (has_prev_) {
-            for (int dy = 3; dy < DS_H - 1; dy++) {
-                for (int dx = 1; dx < DS_W - 1; dx++) {
-                    int idx = dy * DS_W + dx;
-                    uint8_t brightness = cur_frame[idx];
-                    if (brightness > 200) continue;
-                    int diff = abs((int)cur_frame[idx] - (int)prev_frame_[idx]);
-                    if (diff > 20) {
-                        sum_x += dx;
-                        sum_y += dy;
-                        count++;
-                    }
-                }
-            }
-        }
-
-        camera_->ReleaseFrame();
-
-        memcpy(prev_frame_, cur_frame, sizeof(prev_frame_));
-        if (!has_prev_) { has_prev_ = true; return; }
-
-        int total_pixels = (DS_W - 2) * (DS_H - 4);
-        if (count < 3 || count > total_pixels / 3) {
-            no_move_count_++;
-            if (no_move_count_ > 6 && tracking_) {
-                tracking_ = false;
-            }
-            return;
-        }
-
-        no_move_count_ = 0;
-        if (!tracking_) {
-            servo_->PauseScan();
-            tracking_ = true;
-        }
-
-        float cx = (float)sum_x / count;
-        float cy = (float)sum_y / count;
-        float target_x = (cx - DS_W / 2.0f) / (DS_W / 2.0f);
-        float target_y = (cy - DS_H / 2.0f) / (DS_H / 2.0f);
-
-        smooth_x_ = smooth_x_ * 0.3f + target_x * 0.7f;
-        smooth_y_ = smooth_y_ * 0.3f + target_y * 0.7f;
-
-        if (fabsf(smooth_x_) < 0.03f) smooth_x_ = 0;
-        if (fabsf(smooth_y_) < 0.03f) smooth_y_ = 0;
-
-        yaw_ -= smooth_x_ * 6.0f;
-        pitch_ -= smooth_y_ * 4.0f;
-        if (yaw_ < -45) yaw_ = -45;
-        if (yaw_ > 45) yaw_ = 45;
-        if (pitch_ < 5) pitch_ = 5;
-        if (pitch_ > 60) pitch_ = 60;
-
-        servo_->MoveTo((int)yaw_, (int)pitch_, 150);
-    }
-
-    EspVideo* camera_ = nullptr;
-    StackChanServo* servo_ = nullptr;
-    TaskHandle_t task_ = nullptr;
-    volatile bool paused_ = false;
-    bool tracking_ = false;
-    bool has_prev_ = false;
-    int no_move_count_ = 0;
-    float yaw_ = 0.0f;
-    float pitch_ = 30.0f;
-    float smooth_x_ = 0.0f;
-    float smooth_y_ = 0.0f;
-    uint8_t prev_frame_[DS_W * DS_H];
-};
 
 struct ServoAnimCtx {
     StackChanServo* servo;
@@ -284,10 +138,7 @@ struct ServoAnimCtx {
 void StackChanServo::Nod() {
     if (anim_running_) return;
     anim_running_ = true;
-    auto* ctx = new ServoAnimCtx{this,
-        tracker_ ? (int)tracker_->GetYaw() : 0,
-        tracker_ ? (int)tracker_->GetPitch() : 30};
-    if (tracker_) tracker_->Pause(false);
+    auto* ctx = new ServoAnimCtx{this, 90, 30};
     xTaskCreatePinnedToCore([](void* arg) {
         auto* c = static_cast<ServoAnimCtx*>(arg);
         auto* s = c->servo;
@@ -301,7 +152,6 @@ void StackChanServo::Nod() {
         s->MoveTo(y, p, 300);
         vTaskDelay(pdMS_TO_TICKS(300));
         s->anim_running_ = false;
-        if (s->tracker_) s->tracker_->Resume();
         delete c;
         vTaskDelete(nullptr);
     }, "nod", 2048, ctx, 2, nullptr, 1);
@@ -310,10 +160,7 @@ void StackChanServo::Nod() {
 void StackChanServo::Shake() {
     if (anim_running_) return;
     anim_running_ = true;
-    auto* ctx = new ServoAnimCtx{this,
-        tracker_ ? (int)tracker_->GetYaw() : 0,
-        tracker_ ? (int)tracker_->GetPitch() : 30};
-    if (tracker_) tracker_->Pause(false);
+    auto* ctx = new ServoAnimCtx{this, 90, 30};
     xTaskCreatePinnedToCore([](void* arg) {
         auto* c = static_cast<ServoAnimCtx*>(arg);
         auto* s = c->servo;
@@ -327,7 +174,6 @@ void StackChanServo::Shake() {
         s->MoveTo(y, p, 300);
         vTaskDelay(pdMS_TO_TICKS(300));
         s->anim_running_ = false;
-        if (s->tracker_) s->tracker_->Resume();
         delete c;
         vTaskDelete(nullptr);
     }, "shake", 2048, ctx, 2, nullptr, 1);
@@ -336,10 +182,7 @@ void StackChanServo::Shake() {
 void StackChanServo::Tilt() {
     if (anim_running_) return;
     anim_running_ = true;
-    auto* ctx = new ServoAnimCtx{this,
-        tracker_ ? (int)tracker_->GetYaw() : 0,
-        tracker_ ? (int)tracker_->GetPitch() : 30};
-    if (tracker_) tracker_->Pause(false);
+    auto* ctx = new ServoAnimCtx{this, 90, 30};
     xTaskCreatePinnedToCore([](void* arg) {
         auto* c = static_cast<ServoAnimCtx*>(arg);
         auto* s = c->servo;
@@ -349,7 +192,6 @@ void StackChanServo::Tilt() {
         s->MoveTo(y, p, 500);
         vTaskDelay(pdMS_TO_TICKS(500));
         s->anim_running_ = false;
-        if (s->tracker_) s->tracker_->Resume();
         delete c;
         vTaskDelete(nullptr);
     }, "tilt", 2048, ctx, 2, nullptr, 1);
@@ -1052,10 +894,8 @@ public:
         esp_timer_create(&idle_args, &idle_timer_);
     }
 
-    void SetFaceTracker(FaceTracker* ft) { face_tracker_ = ft; }
     void SetServo(StackChanServo* s) { servo_ = s; }
     void SetLedUpdater(std::function<void(const char*)> fn) { led_updater_ = std::move(fn); }
-
     void OnPetted() {
         if (!avatar_.IsReady()) return;
         DisplayLockGuard lock(this);
@@ -1078,10 +918,8 @@ public:
         avatar_.SetOverlay(shizhou_avatar::OverlayFor(emotion));
         if (emotion && strcmp(emotion, "sleepy") == 0) {
             SetActiveLocked(false);
-            if (face_tracker_) face_tracker_->Pause(false);
             if (servo_) servo_->PauseScan();
         }
-        // 非 sleepy 不再无条件 Resume face_tracker——它现在跟设备状态走，由 SetStatus 控制
         if (servo_ && emotion && !servo_->IsAnimating()) {
             if (!strcmp(emotion, "happy") || !strcmp(emotion, "loving") ||
                 !strcmp(emotion, "laughing") || !strcmp(emotion, "confident") ||
@@ -1127,12 +965,6 @@ public:
         SpiLcdDisplay::SetStatus(status);
         if (!status || !avatar_.IsReady()) return;
         DisplayLockGuard lock(this);
-        auto state = Application::GetInstance().GetDeviceState();
-        if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
-            if (face_tracker_) face_tracker_->Resume();
-        } else if (state == kDeviceStateIdle) {
-            if (face_tracker_) face_tracker_->Pause();
-        }
         bool is_active = (strstr(status, "聆听")
                        || strstr(status, "说话")
                        || strstr(status, "思考")
@@ -1149,7 +981,6 @@ public:
 
 private:
     shizhou_avatar::LvglAvatar avatar_;
-    FaceTracker* face_tracker_ = nullptr;
     StackChanServo* servo_ = nullptr;
     std::function<void(const char*)> led_updater_;
     esp_timer_handle_t avatar_init_timer_ = nullptr;
@@ -1171,7 +1002,6 @@ private:
         if (active) {
             if (top_bar_)    lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
             if (status_bar_) lv_obj_remove_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
-            if (face_tracker_) face_tracker_->Resume();
         } else {
             if (top_bar_)    lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
             if (status_bar_) lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
@@ -1332,9 +1162,8 @@ private:
     Aw9523* aw9523_;
     Ft6336* ft6336_;
     LcdDisplay* display_;
-    EspVideo* camera_;
+    EspVideo* camera_ = nullptr;
     StackChanServo servo_;
-    FaceTracker face_tracker_;
     esp_timer_handle_t touchpad_timer_;
     esp_timer_handle_t batt_timer_ = nullptr;
     PowerSaveTimer* power_save_timer_;
@@ -2177,19 +2006,14 @@ public:
 
         InitializeSpi();
         InitializeIli9342Display();
-        InitializeCamera();
         auto* avatar_display = static_cast<M5StackAvatarDisplay*>(display_);
         if (servo_ok_) {
             avatar_display->SetServo(&servo_);
         }
-        if (camera_ && servo_ok_) {
-            face_tracker_.Start(camera_, &servo_);
-            servo_.SetFaceTracker(&face_tracker_);
-            avatar_display->SetFaceTracker(&face_tracker_);
-        }
         avatar_display->SetLedUpdater([this](const char* emotion) {
             UpdateLedsFromEmotion(emotion);
         });
+        InitializeCamera();
         InitializeFt6336TouchPad();
         InitializeBmi270();
         InitializeSi12T();
@@ -2203,7 +2027,7 @@ public:
                      self->py32_found_ ? "OK" : "NOT FOUND",
                      self->servo_ok_ ? "OK" : "FAILED");
             ESP_LOGW(TAG, "Camera: %s",
-                     self->camera_ ? "OK" : "FAILED");
+                     self->camera_ ? "OK" : "STANDBY");
             ESP_LOGW(TAG, "===================");
         };
         status_args.arg = this;
