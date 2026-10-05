@@ -888,6 +888,28 @@ bool EspVideo::Capture() {
     return true;
 }
 
+bool EspVideo::GetFrameData(uint8_t*& data, size_t& len, uint16_t& width, uint16_t& height,
+                            uint32_t& format) {
+    if (!Capture()) {
+        return false;
+    }
+    data = frame_.data;
+    len = frame_.len;
+    width = frame_.width;
+    height = frame_.height;
+    format = frame_.format;
+    return true;
+}
+
+void EspVideo::ReleaseFrame() {
+    if (frame_.data) {
+        heap_caps_free(frame_.data);
+        frame_.data = nullptr;
+        frame_.len = 0;
+        frame_.format = 0;
+    }
+}
+
 bool EspVideo::SetHMirror(bool enabled) {
     if (video_fd_ < 0)
         return false;

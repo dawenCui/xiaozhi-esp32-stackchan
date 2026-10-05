@@ -1297,6 +1297,22 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
     }
 }
 
+void Application::SendUserText(const std::string& text) {
+    if (!protocol_) return;
+    auto state = GetDeviceState();
+    if (state == kDeviceStateIdle) {
+        // 待机时走标准唤醒路径建立 channel
+        WakeWordInvoke(text);
+    } else if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
+        // 已在对话中：直接发 detect 消息，不打断 channel 也不重新唤醒
+        Schedule([this, text]() {
+            if (protocol_) {
+                protocol_->SendWakeWordDetected(text);
+            }
+        });
+    }
+}
+
 bool Application::CanEnterSleepMode() {
     if (GetDeviceState() != kDeviceStateIdle) {
         return false;

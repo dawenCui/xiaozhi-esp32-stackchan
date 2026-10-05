@@ -53,4 +53,12 @@ public:
     virtual bool SetHMirror(bool enabled) override;
     virtual bool SetVFlip(bool enabled) override;
     virtual std::expected<std::string, std::string> Explain(const std::string& question) override;
+
+    // 帧数据访问（供 FaceTracker 等板级功能使用）
+    // 调用 Capture() 获取最新帧，返回帧数据指针和属性
+    // 返回 false 表示捕获失败
+    bool GetFrameData(uint8_t*& data, size_t& len, uint16_t& width, uint16_t& height,
+                      uint32_t& format);
+    // 释放帧数据内存（可选，下次 Capture 会自动释放旧数据）
+    void ReleaseFrame();
 };
