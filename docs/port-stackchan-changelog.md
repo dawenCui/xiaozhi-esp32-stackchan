@@ -93,3 +93,27 @@ AddTool("self.camera.take_photo", ..., [](const PropertyList& properties) -> Too
 2. 动画起点改为 `CurrentYaw()` / `CurrentPitch()`，从当前位置开始动画
 3. 动画开始前调 `PauseScan()`，结束后调 `ResumeScan()`，避免扫描干扰
 4. 首帧 `MoveTo` 时间从 200ms 增加到 400ms，减小视觉突兀感
+
+---
+
+## 5. 音频输入优化（减少服务端 VAD 误截断）
+
+**文件**：
+- `main/boards/m5stack/core-s3/config.h`
+- `main/boards/m5stack/core-s3/cores3_audio_codec.cc`
+
+**问题**：对话时经常还没说完，设备就开始回答。服务端 VAD 误判语音已结束。
+
+**根因**：
+1. `AUDIO_INPUT_REFERENCE = true` 导致 AFE 配置为 "MR"（1麦克风+1参考）双通道格式，但 ES7210 是纯麦克风 ADC，第二个通道（MIC2）不是扬声器回环。AEC 虽然运行时未启用（`CONFIG_USE_DEVICE_AEC` 未设置），但 AFE 仍按双通道格式处理，增加不必要的通道提取
+2. 麦克风增益 30dB 偏低，发送给服务端的语音信号强度不够，服务端 VAD 容易把语音尾段误判为静音
+
+**修复**：
+1. `AUDIO_INPUT_REFERENCE` 改为 `false`：单通道输入，AFE 格式变为 "M"，AEC 完全不初始化，音频路径更干净
+2. `input_gain_` 从 30 提高到 36（+6dB），增强语音信号
+3. `EnableInput()` 中 `channel` 字段从硬编码 2 改为跟随 `input_reference_` 配置
+
+**影响**：
+- 对话模式：音频信号更强，服务端 VAD 更准确
+- 唤醒词检测：不受影响（WakeNet 同样支持单通道）
+- AEC：无变化（本来就没启用）
