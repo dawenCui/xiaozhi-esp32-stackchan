@@ -1852,6 +1852,15 @@ private:
                     pet_triggered = true;
                     static_cast<M5StackAvatarDisplay*>(display_)->OnPetted();
                     auto& app = Application::GetInstance();
+                    
+                    // 如果正在播放 radio，先中断
+                    if (radio_receiver_ && radio_receiver_->IsPlaying()) {
+                        ESP_LOGI(TAG, "Radio playing interrupted by touch");
+                        radio_receiver_->DisconnectAllClients();
+                        // 清空音频解码队列，立即停止播放
+                        app.GetAudioService().ClearDecodeQueue();
+                    }
+                    
                     if (app.GetDeviceState() == kDeviceStateIdle) {
                         // 待机状态下摸头 → 唤醒设备进入对话模式
                         app.ToggleChatState();

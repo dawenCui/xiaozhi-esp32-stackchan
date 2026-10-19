@@ -189,8 +189,9 @@ void RadioStreamReceiver::AddClient(httpd_req_t* req) {
             audio_service_.EnableOutput(true);
         }
         
-        // 禁用唤醒词检测，减少CPU负载
-        ESP_LOGI(TAG, "Disabling wake word detection during radio streaming");
+        // 禁用语音处理（麦克风输入 + 唤醒词检测），减少CPU负载
+        ESP_LOGI(TAG, "Disabling voice processing during radio streaming");
+        audio_service_.EnableVoiceProcessing(false);
         audio_service_.EnableWakeWordDetection(false);
         
         clients_[sock_fd] = ClientInfo{
@@ -211,10 +212,27 @@ void RadioStreamReceiver::RemoveClient(httpd_req_t* req) {
         ESP_LOGI(TAG, "Client disconnected: fd=%d (total: %zu, free_heap=%lu)", 
                  sock_fd, clients_.size(), esp_get_free_heap_size());
         
-        // 如果没有其他client，重新启用唤醒词检测
+        // 如果没有其他client，重新启用语音处理和唤醒词检测
         if (clients_.empty()) {
-            ESP_LOGI(TAG, "Re-enabling wake word detection after radio streaming");
+            ESP_LOGI(TAG, "Re-enabling voice processing after radio streaming");
+            audio_service_.EnableVoiceProcessing(true);
             audio_service_.EnableWakeWordDetection(true);
         }
     }
+}
+
+void RadioStreamReceiver::DisconnectAllClients() {
+    if (clients_.empty()) {
+        return;
+    }
+    
+    ESP_LOGI(TAG, "Disconnecting all %zu clients (user wake-up interrupt)", clients_.size());
+    
+    // 清空客户端列表
+    clients_.clear();
+    
+    // 重新启用语音处理和唤醒词检测
+    ESP_LOGI(TAG, "Re-enabling voice processing after radio interrupt");
+    audio_service_.EnableVoiceProcessing(true);
+    audio_service_.EnableWakeWordDetection(true);
 }

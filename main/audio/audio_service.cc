@@ -797,6 +797,14 @@ void AudioService::EnableOutput(bool enable) {
     }
 }
 
+void AudioService::ClearDecodeQueue() {
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    while (!audio_decode_queue_.empty()) {
+        audio_decode_queue_.pop_front();
+    }
+    ESP_LOGI(TAG, "Decode queue cleared");
+}
+
 bool AudioService::IsIdle() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     return audio_encode_queue_.empty() && IsPlaybackDrainedLocked() && audio_testing_queue_.empty();

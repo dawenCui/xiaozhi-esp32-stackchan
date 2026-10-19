@@ -18,6 +18,12 @@ public:
 
     bool Start();
     void Stop();
+    
+    // 断开所有客户端连接，中断当前播放
+    void DisconnectAllClients();
+    
+    // 检查是否正在播放（有客户端连接）
+    bool IsPlaying() const { return !clients_.empty(); }
 
 private:
     AudioService& audio_service_;

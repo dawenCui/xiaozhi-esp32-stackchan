@@ -151,6 +151,9 @@ public:
     // 音频输出控制
     bool IsOutputEnabled() const { return codec_ && codec_->output_enabled(); }
     void EnableOutput(bool enable);
+    
+    // 清空解码队列（用于中断播放）
+    void ClearDecodeQueue();
 
 private:
     AudioCodec* codec_ = nullptr;
