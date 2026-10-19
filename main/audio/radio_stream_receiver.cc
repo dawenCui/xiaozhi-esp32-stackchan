@@ -1,6 +1,7 @@
 #include "radio_stream_receiver.h"
 
 #include <cstring>
+#include <sys/socket.h>
 #include <esp_heap_caps.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
@@ -201,6 +202,11 @@ void RadioStreamReceiver::AddClient(httpd_req_t* req) {
         
         ESP_LOGI(TAG, "Client connected: fd=%d (total: %zu, free_heap=%lu)", 
                  sock_fd, clients_.size(), esp_get_free_heap_size());
+        
+        // 通知状态变化：开始播放
+        if (state_callback_) {
+            state_callback_(true);
+        }
     }
 }
 
@@ -217,6 +223,11 @@ void RadioStreamReceiver::RemoveClient(httpd_req_t* req) {
             ESP_LOGI(TAG, "Re-enabling voice processing after radio streaming");
             audio_service_.EnableVoiceProcessing(true);
             audio_service_.EnableWakeWordDetection(true);
+            
+            // 通知状态变化：停止播放
+            if (state_callback_) {
+                state_callback_(false);
+            }
         }
     }
 }
@@ -228,6 +239,12 @@ void RadioStreamReceiver::DisconnectAllClients() {
     
     ESP_LOGI(TAG, "Disconnecting all %zu clients (user wake-up interrupt)", clients_.size());
     
+    // 真正关闭 socket 连接，阻止 Pi 继续发送数据
+    for (auto& [fd, info] : clients_) {
+        shutdown(fd, SHUT_RDWR);
+        ESP_LOGI(TAG, "Shut down socket fd=%d", fd);
+    }
+    
     // 清空客户端列表
     clients_.clear();
     
@@ -235,4 +252,9 @@ void RadioStreamReceiver::DisconnectAllClients() {
     ESP_LOGI(TAG, "Re-enabling voice processing after radio interrupt");
     audio_service_.EnableVoiceProcessing(true);
     audio_service_.EnableWakeWordDetection(true);
+    
+    // 通知状态变化：停止播放
+    if (state_callback_) {
+        state_callback_(false);
+    }
 }

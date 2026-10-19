@@ -13,6 +13,9 @@
 // Pi bridge 解析 OGG 后发送 raw Opus 帧（BinaryProtocol2 格式）
 class RadioStreamReceiver {
 public:
+    // 状态变化回调：playing=true 表示开始播放，false 表示停止
+    using StateCallback = std::function<void(bool playing)>;
+
     RadioStreamReceiver(AudioService& audio_service, int port = 8888);
     ~RadioStreamReceiver();
 
@@ -25,10 +28,14 @@ public:
     // 检查是否正在播放（有客户端连接）
     bool IsPlaying() const { return !clients_.empty(); }
 
+    // 设置状态变化回调
+    void SetStateCallback(StateCallback callback) { state_callback_ = std::move(callback); }
+
 private:
     AudioService& audio_service_;
     int port_;
     httpd_handle_t server_ = nullptr;
+    StateCallback state_callback_;
     
     // WebSocket 客户端管理
     struct ClientInfo {

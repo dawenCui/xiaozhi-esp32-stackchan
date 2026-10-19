@@ -1554,6 +1554,16 @@ private:
                     };
                     const char* msg = msgs[esp_random() % 7];
                     ESP_LOGI(TAG, "SI12T touch -> %s", msg);
+
+                    // 如果正在播放 radio，先中断
+                    if (radio_receiver_ && radio_receiver_->IsPlaying()) {
+                        ESP_LOGI(TAG, "Radio playing interrupted by SI12T touch");
+                        radio_receiver_->DisconnectAllClients();
+                        Application::GetInstance().GetAudioService().ClearDecodeQueue();
+                        // 在屏幕上显示退出提示
+                        display_->SetChatMessage("system", "已退出电台模式");
+                    }
+
                     SendUserMessage(msg);
                     last_touch_time = now;
                     break;
@@ -1825,6 +1835,14 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            // 短按唤醒时中断 radio
+            if (radio_receiver_ && radio_receiver_->IsPlaying()) {
+                ESP_LOGI(TAG, "Radio playing interrupted by screen tap");
+                radio_receiver_->DisconnectAllClients();
+                app.GetAudioService().ClearDecodeQueue();
+                // 在屏幕上显示退出提示
+                display_->SetChatMessage("system", "已退出电台模式");
+            }
             app.ToggleChatState();
         }
 
@@ -1859,6 +1877,8 @@ private:
                         radio_receiver_->DisconnectAllClients();
                         // 清空音频解码队列，立即停止播放
                         app.GetAudioService().ClearDecodeQueue();
+                        // 在屏幕上显示退出提示
+                        display_->SetChatMessage("system", "已退出电台模式");
                     }
                     
                     if (app.GetDeviceState() == kDeviceStateIdle) {
@@ -2098,6 +2118,22 @@ public:
             auto* self = static_cast<M5StackCoreS3Board*>(arg);
             self->radio_receiver_ = std::make_unique<RadioStreamReceiver>(
                 Application::GetInstance().GetAudioService(), 8888);
+            
+            // 设置状态回调：radio 开始/停止时更新 display
+            self->radio_receiver_->SetStateCallback([self](bool playing) {
+                auto& app = Application::GetInstance();
+                app.Schedule([self, playing]() {
+                    if (playing) {
+                        // 进入电台待命模式
+                        self->display_->SetStatus("正在播放电台");
+                        self->display_->SetEmotion("relaxed");
+                    } else {
+                        // 退出电台模式，恢复正常状态
+                        self->display_->SetStatus("");
+                    }
+                });
+            });
+            
             if (!self->radio_receiver_->Start()) {
                 ESP_LOGW(TAG, "RadioStreamReceiver start failed");
                 self->radio_receiver_.reset();
