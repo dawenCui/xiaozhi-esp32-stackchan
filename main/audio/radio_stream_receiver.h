@@ -1,0 +1,47 @@
+#ifndef RADIO_STREAM_RECEIVER_H
+#define RADIO_STREAM_RECEIVER_H
+
+#include <esp_http_server.h>
+#include <functional>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "audio_service.h"
+
+// 电台音频流接收器 - WebSocket 方式
+// Pi bridge 解析 OGG 后发送 raw Opus 帧（BinaryProtocol2 格式）
+class RadioStreamReceiver {
+public:
+    RadioStreamReceiver(AudioService& audio_service, int port = 8888);
+    ~RadioStreamReceiver();
+
+    bool Start();
+    void Stop();
+
+private:
+    AudioService& audio_service_;
+    int port_;
+    httpd_handle_t server_ = nullptr;
+    
+    // WebSocket 客户端管理
+    struct ClientInfo {
+        int sock_fd;
+        bool active;
+    };
+    std::map<int, ClientInfo> clients_;
+    
+    // WebSocket handler
+    static esp_err_t WsHandler(httpd_req_t* req);
+    
+    // 实例方法
+    esp_err_t HandleWebSocket(httpd_req_t* req);
+    void HandleBinaryFrame(httpd_req_t* req, const uint8_t* data, size_t len);
+    void AddClient(httpd_req_t* req);
+    void RemoveClient(httpd_req_t* req);
+    
+    // 单例访问（用于 static handler）
+    static RadioStreamReceiver* instance_;
+};
+
+#endif  // RADIO_STREAM_RECEIVER_H

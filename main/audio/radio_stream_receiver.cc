@@ -1,0 +1,220 @@
+#include "radio_stream_receiver.h"
+
+#include <cstring>
+#include <esp_heap_caps.h>
+#include <esp_http_server.h>
+#include <esp_log.h>
+
+#include "audio_service.h"
+#include "board.h"
+
+#define TAG "RadioReceiver"
+
+// BinaryProtocol2 帧头长度: version(2) + type(2) + reserved(4) + timestamp(4) + payload_size(4) = 16
+constexpr size_t kBinaryProtocol2HeaderSize = 16;
+
+RadioStreamReceiver* RadioStreamReceiver::instance_ = nullptr;
+
+RadioStreamReceiver::RadioStreamReceiver(AudioService& audio_service, int port)
+    : audio_service_(audio_service), port_(port) {
+    instance_ = this;
+}
+
+RadioStreamReceiver::~RadioStreamReceiver() {
+    Stop();
+    instance_ = nullptr;
+}
+
+bool RadioStreamReceiver::Start() {
+    if (server_ != nullptr) {
+        ESP_LOGW(TAG, "Already running");
+        return true;
+    }
+
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port = port_;
+    config.ctrl_port = port_ + 1;
+    config.max_uri_handlers = 2;
+    config.max_open_sockets = 2;  // 减少并发连接数
+    config.lru_purge_enable = true;
+    config.recv_wait_timeout = 30;  // 减少超时时间，避免长时间占用
+
+    esp_err_t err = httpd_start(&server_, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start HTTP server: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    httpd_uri_t ws_uri = {
+        .uri = "/audio",
+        .method = HTTP_GET,
+        .handler = WsHandler,
+        .user_ctx = this,
+        .is_websocket = true,
+    };
+    httpd_register_uri_handler(server_, &ws_uri);
+
+    ESP_LOGI(TAG, "WebSocket server started on port %d", port_);
+    return true;
+}
+
+void RadioStreamReceiver::Stop() {
+    if (server_ != nullptr) {
+        httpd_stop(server_);
+        server_ = nullptr;
+        clients_.clear();
+        ESP_LOGI(TAG, "WebSocket server stopped");
+    }
+}
+
+esp_err_t RadioStreamReceiver::WsHandler(httpd_req_t* req) {
+    if (instance_ == nullptr) {
+        return ESP_FAIL;
+    }
+    return instance_->HandleWebSocket(req);
+}
+
+esp_err_t RadioStreamReceiver::HandleWebSocket(httpd_req_t* req) {
+    int sock_fd = httpd_req_to_sockfd(req);
+    
+    // 检查是否是第一次调用（client还未添加）
+    if (clients_.find(sock_fd) == clients_.end()) {
+        ESP_LOGI(TAG, "WebSocket handshake done, new connection: fd=%d", sock_fd);
+        AddClient(req);
+    }
+
+    // 接收 WebSocket 帧
+    httpd_ws_frame_t ws_pkt;
+    memset(&ws_pkt, 0, sizeof(httpd_ws_frame_t));
+    
+    // 先获取帧长度
+    esp_err_t ret = httpd_ws_recv_frame(req, &ws_pkt, 0);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_ws_recv_frame failed to get frame len: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ESP_LOGD(TAG, "Received frame, len=%d, type=%d", ws_pkt.len, ws_pkt.type);
+
+    // 分配缓冲区读取帧内容
+    if (ws_pkt.len > 0) {
+        std::vector<uint8_t> buf(ws_pkt.len);
+        ws_pkt.payload = buf.data();
+        
+        ret = httpd_ws_recv_frame(req, &ws_pkt, ws_pkt.len);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "httpd_ws_recv_frame failed: %s", esp_err_to_name(ret));
+            return ret;
+        }
+
+        // 处理不同类型的帧
+        if (ws_pkt.type == HTTPD_WS_TYPE_BINARY) {
+            HandleBinaryFrame(req, ws_pkt.payload, ws_pkt.len);
+        } else if (ws_pkt.type == HTTPD_WS_TYPE_CLOSE) {
+            ESP_LOGI(TAG, "WebSocket close frame received");
+            RemoveClient(req);
+        } else if (ws_pkt.type == HTTPD_WS_TYPE_TEXT) {
+            ESP_LOGW(TAG, "Text frames not supported for audio streaming");
+        }
+    }
+
+    return ESP_OK;
+}
+
+void RadioStreamReceiver::HandleBinaryFrame(httpd_req_t* req, const uint8_t* data, size_t len) {
+    int sock_fd = httpd_req_to_sockfd(req);
+    auto it = clients_.find(sock_fd);
+    if (it == clients_.end()) {
+        ESP_LOGW(TAG, "Received data from unknown client: fd=%d", sock_fd);
+        return;
+    }
+
+    // 检查帧长度是否至少包含头部
+    if (len < kBinaryProtocol2HeaderSize) {
+        ESP_LOGW(TAG, "Binary frame too short: %zu bytes (need %zu)", len, kBinaryProtocol2HeaderSize);
+        return;
+    }
+
+    // 解析 BinaryProtocol2 头部（大端序）
+    uint16_t version = (data[0] << 8) | data[1];
+    uint16_t msg_type = (data[2] << 8) | data[3];
+    uint32_t timestamp_ms = (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11];
+    uint32_t payload_size = (data[12] << 24) | (data[13] << 16) | (data[14] << 8) | data[15];
+
+    // 验证版本和类型
+    if (version != 2) {
+        ESP_LOGW(TAG, "Unsupported protocol version: %u", version);
+        return;
+    }
+    if (msg_type != 0) {
+        ESP_LOGW(TAG, "Unsupported message type: %u (expected 0 for Opus)", msg_type);
+        return;
+    }
+
+    // 验证 payload 大小
+    if (kBinaryProtocol2HeaderSize + payload_size > len) {
+        ESP_LOGW(TAG, "Payload size mismatch: header says %u, available %zu", 
+                 payload_size, len - kBinaryProtocol2HeaderSize);
+        return;
+    }
+
+    const uint8_t* opus_payload = data + kBinaryProtocol2HeaderSize;
+    
+    static size_t total_frames = 0;
+    total_frames++;
+    if (total_frames % 100 == 1) {
+        ESP_LOGI(TAG, "Frame #%zu: timestamp=%ums, payload=%u bytes, free_heap=%lu", 
+                 total_frames, timestamp_ms, payload_size, esp_get_free_heap_size());
+    }
+
+    // 创建 AudioStreamPacket 并推送到解码队列
+    auto packet = std::make_unique<AudioStreamPacket>();
+    packet->sample_rate = 48000;  // Opus 标准采样率是 48kHz
+    packet->frame_duration = 20;  // Opus 默认 20ms
+    packet->payload.resize(payload_size);
+    std::memcpy(packet->payload.data(), opus_payload, payload_size);
+    
+    bool pushed = audio_service_.PushPacketToDecodeQueue(std::move(packet), true);  // wait=true
+    if (!pushed) {
+        ESP_LOGW(TAG, "Opus frame DROPPED (queue full or stopped): frame=%zu, len=%u", total_frames, payload_size);
+    }
+}
+
+void RadioStreamReceiver::AddClient(httpd_req_t* req) {
+    int sock_fd = httpd_req_to_sockfd(req);
+    if (clients_.find(sock_fd) == clients_.end()) {
+        // 启用音频输出（和 PlaySound 一样）
+        if (!audio_service_.IsOutputEnabled()) {
+            ESP_LOGI(TAG, "Enabling audio output for radio streaming");
+            audio_service_.EnableOutput(true);
+        }
+        
+        // 禁用唤醒词检测，减少CPU负载
+        ESP_LOGI(TAG, "Disabling wake word detection during radio streaming");
+        audio_service_.EnableWakeWordDetection(false);
+        
+        clients_[sock_fd] = ClientInfo{
+            .sock_fd = sock_fd,
+            .active = true
+        };
+        
+        ESP_LOGI(TAG, "Client connected: fd=%d (total: %zu, free_heap=%lu)", 
+                 sock_fd, clients_.size(), esp_get_free_heap_size());
+    }
+}
+
+void RadioStreamReceiver::RemoveClient(httpd_req_t* req) {
+    int sock_fd = httpd_req_to_sockfd(req);
+    auto it = clients_.find(sock_fd);
+    if (it != clients_.end()) {
+        clients_.erase(it);
+        ESP_LOGI(TAG, "Client disconnected: fd=%d (total: %zu, free_heap=%lu)", 
+                 sock_fd, clients_.size(), esp_get_free_heap_size());
+        
+        // 如果没有其他client，重新启用唤醒词检测
+        if (clients_.empty()) {
+            ESP_LOGI(TAG, "Re-enabling wake word detection after radio streaming");
+            audio_service_.EnableWakeWordDetection(true);
+        }
+    }
+}
