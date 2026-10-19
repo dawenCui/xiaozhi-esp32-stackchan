@@ -7,6 +7,7 @@
 #include "i2c_device.h"
 #include "axp2101.h"
 #include "mcp_server.h"
+#include "radio_stream_receiver.h"
 
 #include <esp_log.h>
 #include <esp_heap_caps.h>
@@ -20,6 +21,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/time.h>
+#include <memory>
 #include "esp_sntp.h"
 #include "esp_video.h"
 #include "lvgl.h"
@@ -1199,6 +1201,7 @@ private:
     uint8_t si12t_last_state_ = 0;
     bool servo_ok_ = false;
     bool low_batt_warned_ = false;
+    std::unique_ptr<RadioStreamReceiver> radio_receiver_;
 
     void InitializeBmi270() {
         // BMI270 实际在 0x69（不是 SDK 默认的 0x68），自己用 IDF i2c API + 底层 bmi270_init 绕过硬编码
@@ -1848,7 +1851,14 @@ private:
                 if (held >= PET_TOUCH_MS && touch_total_move >= PET_MOVE_THRESHOLD_PX) {
                     pet_triggered = true;
                     static_cast<M5StackAvatarDisplay*>(display_)->OnPetted();
-                    SendUserMessage("（主人摸了摸小智的头）");
+                    auto& app = Application::GetInstance();
+                    if (app.GetDeviceState() == kDeviceStateIdle) {
+                        // 待机状态下摸头 → 唤醒设备进入对话模式
+                        app.ToggleChatState();
+                    } else {
+                        // 对话中摸头 → 发送消息给AI
+                        SendUserMessage("（主人摸了摸小智的头）");
+                    }
                 }
             }
         }
@@ -2072,6 +2082,25 @@ public:
         batt_args.skip_unhandled_events = true;
         esp_timer_create(&batt_args, &batt_timer_);
         esp_timer_start_periodic(batt_timer_, 60000000);
+
+        // 延迟启动电台流接收器（等 WiFi/lwip 初始化完成）
+        esp_timer_create_args_t radio_args = {};
+        radio_args.callback = [](void* arg) {
+            auto* self = static_cast<M5StackCoreS3Board*>(arg);
+            self->radio_receiver_ = std::make_unique<RadioStreamReceiver>(
+                Application::GetInstance().GetAudioService(), 8888);
+            if (!self->radio_receiver_->Start()) {
+                ESP_LOGW(TAG, "RadioStreamReceiver start failed");
+                self->radio_receiver_.reset();
+            }
+        };
+        radio_args.arg = this;
+        radio_args.name = "radio_start";
+        radio_args.dispatch_method = ESP_TIMER_TASK;
+        radio_args.skip_unhandled_events = true;
+        esp_timer_handle_t radio_timer;
+        esp_timer_create(&radio_args, &radio_timer);
+        esp_timer_start_once(radio_timer, 10000000);  // 10 秒后启动
 
         GetBacklight()->RestoreBrightness();
     }

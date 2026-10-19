@@ -64,7 +64,7 @@ CoreS3AudioCodec::CoreS3AudioCodec(void* i2c_master_handle, int input_sample_rat
 
     es7210_codec_cfg_t es7210_cfg = {};
     es7210_cfg.ctrl_if = in_ctrl_if_;
-    es7210_cfg.mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3;
+    es7210_cfg.mic_selected = ES7210_SEL_MIC1;
     in_codec_if_ = es7210_codec_new(&es7210_cfg);
     assert(in_codec_if_ != NULL);
 
@@ -91,9 +91,8 @@ CoreS3AudioCodec::~CoreS3AudioCodec() {
 }
 
 void CoreS3AudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din) {
-    assert(input_sample_rate_ == output_sample_rate_);
-
     ESP_LOGI(TAG, "Audio IOs: mclk: %d, bclk: %d, ws: %d, dout: %d, din: %d", mclk, bclk, ws, dout, din);
+    ESP_LOGI(TAG, "Input sample rate: %d, Output sample rate: %d", input_sample_rate_, output_sample_rate_);
 
     i2s_chan_config_t chan_cfg = {
         .id = I2S_NUM_0,
@@ -196,7 +195,7 @@ void CoreS3AudioCodec::EnableInput(bool enable) {
             .bits_per_sample = 16,
             .channel = static_cast<uint8_t>(input_reference_ ? 2 : 1),
             .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
-            .sample_rate = (uint32_t)output_sample_rate_,
+            .sample_rate = (uint32_t)input_sample_rate_,
             .mclk_multiple = 0,
         };
         if (input_reference_) {
