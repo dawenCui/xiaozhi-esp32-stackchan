@@ -52,6 +52,8 @@ bool RadioStreamReceiver::Start() {
         .handler = WsHandler,
         .user_ctx = this,
         .is_websocket = true,
+        // 控制帧交给 handler：IDF 默认会自行消费 CLOSE/PING，应用层收不到断开事件
+        .handle_ws_control_frames = true,
     };
     httpd_register_uri_handler(server_, &ws_uri);
 
@@ -93,46 +95,65 @@ esp_err_t RadioStreamReceiver::WsHandler(httpd_req_t* req) {
 
 esp_err_t RadioStreamReceiver::HandleWebSocket(httpd_req_t* req) {
     int sock_fd = httpd_req_to_sockfd(req);
-    
-    // 检查是否是第一次调用（client还未添加）
-    if (clients_.find(sock_fd) == clients_.end()) {
-        ESP_LOGI(TAG, "WebSocket handshake done, new connection: fd=%d", sock_fd);
-        AddClient(req);
-    }
 
-    // 接收 WebSocket 帧
+    // 先读帧头（类型 + 长度）
     httpd_ws_frame_t ws_pkt;
-    memset(&ws_pkt, 0, sizeof(httpd_ws_frame_t));
-    
-    // 先获取帧长度
+    memset(&ws_pkt, 0, sizeof(ws_pkt));
     esp_err_t ret = httpd_ws_recv_frame(req, &ws_pkt, 0);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "httpd_ws_recv_frame failed to get frame len: %s", esp_err_to_name(ret));
+
+    // 读失败或收到 CLOSE：客户端已断开（FIN/RST 由 IDF 走 EOF 路径标记为 CLOSE），清理并恢复语音
+    if (ret != ESP_OK || ws_pkt.type == HTTPD_WS_TYPE_CLOSE) {
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "WebSocket close frame received");
+            httpd_ws_frame_t close_ack;
+            memset(&close_ack, 0, sizeof(close_ack));
+            close_ack.type = HTTPD_WS_TYPE_CLOSE;
+            httpd_ws_send_frame(req, &close_ack);
+        } else {
+            ESP_LOGW(TAG, "WebSocket read failed (fd=%d): %s", sock_fd, esp_err_to_name(ret));
+        }
+        RemoveClient(req);
         return ret;
     }
 
-    ESP_LOGD(TAG, "Received frame, len=%d, type=%d", ws_pkt.len, ws_pkt.type);
-
-    // 分配缓冲区读取帧内容
+    // 读取帧载荷
+    std::vector<uint8_t> payload(ws_pkt.len);
     if (ws_pkt.len > 0) {
-        std::vector<uint8_t> buf(ws_pkt.len);
-        ws_pkt.payload = buf.data();
-        
+        ws_pkt.payload = payload.data();
         ret = httpd_ws_recv_frame(req, &ws_pkt, ws_pkt.len);
         if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "httpd_ws_recv_frame failed: %s", esp_err_to_name(ret));
+            ESP_LOGW(TAG, "Failed to read WS payload (fd=%d): %s", sock_fd, esp_err_to_name(ret));
+            RemoveClient(req);
             return ret;
         }
+    }
 
-        // 处理不同类型的帧
-        if (ws_pkt.type == HTTPD_WS_TYPE_BINARY) {
+    switch (ws_pkt.type) {
+        case HTTPD_WS_TYPE_BINARY:
+            // 首个二进制帧才算电台客户端；纯握手/心跳连接不进电台模式
+            if (clients_.find(sock_fd) == clients_.end()) {
+                ESP_LOGI(TAG, "WebSocket handshake done, new connection: fd=%d", sock_fd);
+                AddClient(req);
+            }
             HandleBinaryFrame(req, ws_pkt.payload, ws_pkt.len);
-        } else if (ws_pkt.type == HTTPD_WS_TYPE_CLOSE) {
-            ESP_LOGI(TAG, "WebSocket close frame received");
-            RemoveClient(req);
-        } else if (ws_pkt.type == HTTPD_WS_TYPE_TEXT) {
-            ESP_LOGW(TAG, "Text frames not supported for audio streaming");
+            break;
+        case HTTPD_WS_TYPE_PING: {
+            // 控制帧转交后 IDF 不再自动回 PONG，需回显，否则 Pi 端心跳会判超时
+            httpd_ws_frame_t pong;
+            memset(&pong, 0, sizeof(pong));
+            pong.type = HTTPD_WS_TYPE_PONG;
+            pong.payload = ws_pkt.payload;
+            pong.len = ws_pkt.len;
+            httpd_ws_send_frame(req, &pong);
+            break;
         }
+        case HTTPD_WS_TYPE_PONG:
+            break;
+        case HTTPD_WS_TYPE_TEXT:
+            ESP_LOGW(TAG, "Text frames not supported for audio streaming");
+            break;
+        default:
+            break;
     }
 
     return ESP_OK;

@@ -148,6 +148,8 @@ PY
 | R2 `[人]` | 真的出声 | 同上 | 喇叭有清晰音频，无连续爆音/卡顿；断 WS 后立刻停 |
 | R3 `[机]` | 电台期间不抢麦克风 | 观察 R1 之后的日志 | `Disabling voice processing during radio streaming`，且**没有** AFE feed 溢出 |
 | R4 `[人]` | 切台不混音 | 从 A 台切到 B 台 | 旧流残帧不会叠进新台（`514b90c` 修的这个问题），过渡干净 |
+| R5 `[机]` | 断连后语音自动恢复 | 握手、发 1 个二进制帧，然后分别用正常 close(1000) 和 RST（`SO_LINGER 0`）断开；抓串口 | 两种断开都出现 `Client disconnected` → `Scheduling delayed voice re-enable (3s)`，3 秒后 `Delayed voice re-enable triggered (no radio clients)`；之后唤醒词可正常唤醒 |
+| R6 `[机]` | 控制帧不破坏连接 | 连接后发 PING（payload 任意），等 25 s 再断开 | 收到同 payload 的 PONG；连接期间无 `WebSocket read failed`；断开后按 R5 恢复 |
 
 ### C 组：摄像头（改 `esp_video.cc`、相机 Kconfig、config.json 的 `build_options` 时）
 
