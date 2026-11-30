@@ -694,6 +694,16 @@ private:
     static constexpr int kMouthCx = 160;
     static constexpr int kMouthY = 168;
 
+    // 整脸等比缩放：以绘制基准 (kFaceCx, kFaceCy) 为中心映射到新球心，
+    // 0.70 时球径 144，落在顶栏(36px)与底栏(44px)之间的净空内，上下各留 8px
+    static constexpr float kFaceScale = 0.70f;
+    static constexpr int kFaceCyNew = 116;
+
+    static inline int Sx(int x) { return kFaceCx + (int)lroundf((x - kFaceCx) * kFaceScale); }
+    static inline int Sy(int y) { return kFaceCyNew + (int)lroundf((y - kFaceCy) * kFaceScale); }
+    static inline int Sd(int v) { return (int)lroundf(v * kFaceScale); }
+    static inline int SdMin1(int v) { int s = Sd(v); return s < 1 ? 1 : s; }
+
     void Draw() {
         if (!canvas_) return;
         const lv_color_t bg = lv_color_make(0x00, 0x00, 0x00);
@@ -715,6 +725,7 @@ private:
 
     void FillCircle(lv_layer_t* layer, int cx, int cy, int r, lv_color_t c) {
         if (r <= 0) return;
+        cx = Sx(cx); cy = Sy(cy); r = SdMin1(r);
         lv_draw_rect_dsc_t d;
         lv_draw_rect_dsc_init(&d);
         d.bg_color = c;
@@ -728,9 +739,9 @@ private:
     void FillTriangle(lv_layer_t* layer, int x0, int y0, int x1, int y1, int x2, int y2, lv_color_t c) {
         lv_draw_triangle_dsc_t d;
         lv_draw_triangle_dsc_init(&d);
-        d.p[0].x = (float)x0; d.p[0].y = (float)y0;
-        d.p[1].x = (float)x1; d.p[1].y = (float)y1;
-        d.p[2].x = (float)x2; d.p[2].y = (float)y2;
+        d.p[0].x = (float)Sx(x0); d.p[0].y = (float)Sy(y0);
+        d.p[1].x = (float)Sx(x1); d.p[1].y = (float)Sy(y1);
+        d.p[2].x = (float)Sx(x2); d.p[2].y = (float)Sy(y2);
         d.color = c;
         d.opa = LV_OPA_COVER;
         lv_draw_triangle(layer, &d);
@@ -738,6 +749,7 @@ private:
 
     void FillRoundRect(lv_layer_t* layer, int x, int y, int w, int h, int radius, lv_color_t c) {
         if (w <= 0 || h <= 0) return;
+        x = Sx(x); y = Sy(y); w = SdMin1(w); h = SdMin1(h); radius = Sd(radius);
         lv_draw_rect_dsc_t d;
         lv_draw_rect_dsc_init(&d);
         d.bg_color = c;
@@ -753,10 +765,10 @@ private:
         lv_draw_arc_dsc_init(&d);
         d.color = c;
         d.opa = LV_OPA_COVER;
-        d.width = width;
-        d.center.x = cx;
-        d.center.y = cy;
-        d.radius = r;
+        d.width = SdMin1(width);
+        d.center.x = Sx(cx);
+        d.center.y = Sy(cy);
+        d.radius = Sd(r);
         d.start_angle = start_deg;
         d.end_angle = end_deg;
         d.rounded = rounded ? 1 : 0;
@@ -768,11 +780,11 @@ private:
         lv_draw_line_dsc_init(&d);
         d.color = c;
         d.opa = LV_OPA_COVER;
-        d.width = width;
+        d.width = SdMin1(width);
         d.round_start = round ? 1 : 0;
         d.round_end = round ? 1 : 0;
-        d.p1.x = (float)x1; d.p1.y = (float)y1;
-        d.p2.x = (float)x2; d.p2.y = (float)y2;
+        d.p1.x = (float)Sx(x1); d.p1.y = (float)Sy(y1);
+        d.p2.x = (float)Sx(x2); d.p2.y = (float)Sy(y2);
         lv_draw_line(layer, &d);
     }
 
