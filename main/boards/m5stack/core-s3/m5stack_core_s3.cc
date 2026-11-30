@@ -12,6 +12,7 @@
 #include <esp_log.h>
 #include <esp_heap_caps.h>
 #include <driver/i2c_master.h>
+#include <freertos/queue.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_ili9341.h>
@@ -62,18 +63,35 @@ static void Bmi270DelayUs(uint32_t period_us, void *intf_ptr) {
 
 #define TAG "M5StackCoreS3Board"
 
+static bool PulseServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus);
+
 class StackChanServo {
 public:
-    bool Begin() {
+    bool Begin(i2c_master_bus_handle_t i2c_bus) {
+        i2c_bus_ = i2c_bus;
         if (!bus_.begin(UART_NUM_1, 1000000, 6, 7)) {
             ESP_LOGE("Servo", "SCS bus begin failed");
             return false;
         }
         ESP_LOGI("Servo", "SCS bus init OK on UART1 GPIO6/7 @1Mbps");
-        ProbeServos();
-        MoveTo(0, 30, 1500);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        ESP_LOGI("Servo", "PostMove pos1=%d pos2=%d", bus_.ReadPos(1), bus_.ReadPos(2));
+        vTaskDelay(pdMS_TO_TICKS(500));
+        bus_alive_ = ProbeOnce();
+        if (bus_alive_) {
+            EnableTorque();
+        }
+
+        servo_q_ = xQueueCreate(kQueueDepth, sizeof(ServoReq));
+        if (servo_q_ == nullptr) {
+            ESP_LOGE("Servo", "Failed to create servo queue");
+            return false;
+        }
+        if (xTaskCreatePinnedToCore(&StackChanServo::WorkerCb, "servo", 4096, this, 2,
+                                    &servo_task_, 1) != pdPASS) {
+            ESP_LOGE("Servo", "Failed to create servo worker task");
+            vQueueDelete(servo_q_);
+            servo_q_ = nullptr;
+            return false;
+        }
 
         esp_timer_create_args_t args = {};
         args.callback = &StackChanServo::IdleScanCb;
@@ -82,24 +100,31 @@ public:
         args.name = "servo_idle";
         args.skip_unhandled_events = true;
         esp_timer_create(&args, &idle_timer_);
-        esp_timer_start_periodic(idle_timer_, 4000000);
-        scan_running_ = true;
+        if (bus_alive_) {
+            EnqueueMove(0, 30, 1500);
+            esp_timer_start_periodic(idle_timer_, 4000000);
+            scan_running_ = true;
+        }
         return true;
     }
 
+    // Commands are queued and executed by the `servo` task: a UART transaction
+    // blocks up to IOTimeOut per attempt and must never run in the caller.
     void MoveTo(int yaw_deg, int pitch_deg, int time_ms) {
+        EnqueueMove(yaw_deg, pitch_deg, time_ms);
+    }
+
+    void EnqueueMove(int yaw_deg, int pitch_deg, int time_ms) {
         if (yaw_deg < -45) yaw_deg = -45;
         if (yaw_deg > 45) yaw_deg = 45;
         if (pitch_deg < 5) pitch_deg = 5;
         if (pitch_deg > 60) pitch_deg = 60;
-        current_yaw_ = yaw_deg;
-        current_pitch_ = pitch_deg;
-        int yaw_pos = 460 + yaw_deg * 16 / 5;
-        int pitch_pos = 620 + pitch_deg * 16 / 5;
-        int r1 = bus_.WritePos(1, yaw_pos, time_ms, 0);
-        int r2 = bus_.WritePos(2, pitch_pos, time_ms, 0);
-        ESP_LOGI("Servo", "MoveTo yaw=%d pitch=%d t=%d raw=(%d,%d) wr=(%d,%d)",
-                 yaw_deg, pitch_deg, time_ms, yaw_pos, pitch_pos, r1, r2);
+        ServoReq req = {};
+        req.kind = kReqMove;
+        req.yaw = yaw_deg;
+        req.pitch = pitch_deg;
+        req.time_ms = time_ms;
+        Post(req);
     }
 
     void PauseScan() {
@@ -110,195 +135,196 @@ public:
     }
 
     void ResumeScan() {
-        if (!scan_running_ && idle_timer_) {
+        if (pose_hold_active_) return;
+        if (!scan_running_ && idle_timer_ && bus_alive_) {
             esp_timer_start_periodic(idle_timer_, 4000000);
             scan_running_ = true;
         }
     }
 
-    void Center() { MoveTo(0, 30, 600); }
+    void Center() { EnqueueMove(0, 30, 600); }
 
-    void Nod();
-    void Shake();
-    void Tilt();
+    void Nod() { ServoReq req = {.kind = kReqNod}; Post(req); }
+    void Shake() { ServoReq req = {.kind = kReqShake}; Post(req); }
+    void Tilt() { ServoReq req = {.kind = kReqTilt}; Post(req); }
+
     void HoldPose(int yaw_deg, int pitch_deg);
 
-    bool IsAnimating() const { return anim_running_; }
+    bool IsAnimating() {
+        if (!servo_q_) return busy_;
+        return busy_ || uxQueueMessagesWaiting(servo_q_) > 0;
+    }
     int CurrentYaw() const { return current_yaw_; }
     int CurrentPitch() const { return current_pitch_; }
 
 private:
-    bool ProbeAt(int baud) {
+    enum ReqKind : uint8_t { kReqMove, kReqNod, kReqShake, kReqTilt };
+    struct ServoReq {
+        ReqKind kind;
+        int yaw;
+        int pitch;
+        int time_ms;
+    };
+    static constexpr uint8_t kQueueDepth = 8;
+    static constexpr uint8_t kMaxRecoveryAttempts = 20;
+
+    void Post(const ServoReq& req) {
+        if (servo_q_ == nullptr) {
+            ESP_LOGW("Servo", "Servo worker not running, request dropped");
+            return;
+        }
+        if (!bus_alive_) {
+            ESP_LOGW("Servo", "Servo bus dead, request dropped");
+            return;
+        }
+        if (xQueueSend(servo_q_, &req, 0) != pdTRUE) {
+            ESP_LOGW("Servo", "Servo queue full, request dropped");
+        }
+    }
+
+    static void WorkerCb(void* arg) {
+        static_cast<StackChanServo*>(arg)->WorkerLoop();
+    }
+
+    void WorkerLoop() {
+        while (true) {
+            ServoReq req = {};
+            TickType_t wait = bus_alive_ ? portMAX_DELAY : pdMS_TO_TICKS(3000);
+            if (xQueueReceive(servo_q_, &req, wait) == pdTRUE) {
+                busy_ = true;
+                switch (req.kind) {
+                    case kReqMove: DoMove(req.yaw, req.pitch, req.time_ms); break;
+                    case kReqNod: RunNod(); break;
+                    case kReqShake: RunShake(); break;
+                    case kReqTilt: RunTilt(); break;
+                }
+                busy_ = false;
+            } else {
+                TryBusRecovery();
+            }
+        }
+    }
+
+    void DoMove(int yaw_deg, int pitch_deg, int time_ms) {
+        current_yaw_ = yaw_deg;
+        current_pitch_ = pitch_deg;
+        int yaw_pos = 460 + yaw_deg * 16 / 5;
+        int pitch_pos = 620 + pitch_deg * 16 / 5;
+        int r1 = bus_.WritePos(1, yaw_pos, time_ms, 0);
+        int r2 = bus_.WritePos(2, pitch_pos, time_ms, 0);
+        ESP_LOGI("Servo", "MoveTo yaw=%d pitch=%d t=%d raw=(%d,%d) wr=(%d,%d)",
+                 yaw_deg, pitch_deg, time_ms, yaw_pos, pitch_pos, r1, r2);
+        if (r1 == 0 && r2 == 0) {
+            ESP_LOGW("Servo", "Bus stopped answering, entering recovery");
+            bus_alive_ = false;
+            recovery_attempts_ = 0;
+            PauseScan();
+        }
+    }
+
+    void RunNod() {
+        int y = current_yaw_, p = current_pitch_;
+        ESP_LOGI("Servo", "Nod start (base=%d,%d)", y, p);
+        PauseScan();
+        DoMove(y, p - 10, 400); vTaskDelay(pdMS_TO_TICKS(450));
+        DoMove(y, p + 5, 200);  vTaskDelay(pdMS_TO_TICKS(250));
+        DoMove(y, p - 8, 200);  vTaskDelay(pdMS_TO_TICKS(250));
+        DoMove(y, p, 300);
+        ResumeScan();
+    }
+
+    void RunShake() {
+        int y = current_yaw_, p = current_pitch_;
+        ESP_LOGI("Servo", "Shake start (base=%d,%d)", y, p);
+        PauseScan();
+        DoMove(y - 15, p, 400); vTaskDelay(pdMS_TO_TICKS(450));
+        DoMove(y + 15, p, 200); vTaskDelay(pdMS_TO_TICKS(250));
+        DoMove(y - 10, p, 200); vTaskDelay(pdMS_TO_TICKS(250));
+        DoMove(y, p, 300);
+        ResumeScan();
+    }
+
+    void RunTilt() {
+        int y = current_yaw_, p = current_pitch_;
+        ESP_LOGI("Servo", "Tilt start (base=%d,%d)", y, p);
+        PauseScan();
+        DoMove(y + 10, p - 10, 500); vTaskDelay(pdMS_TO_TICKS(1500));
+        DoMove(y, p, 500);
+        ResumeScan();
+    }
+
+    bool ProbeOnce() {
         bool any = false;
         for (u8 id = 1; id <= 2; id++) {
             int ping = bus_.Ping(id);
-            uint8_t tq = 0xFF, volt = 0, temp = 0, ver[2] = {0, 0};
-            int nt = bus_.Read(id, SCSCL_TORQUE_ENABLE, &tq, 1);
+            uint8_t volt = 0, ver[2] = {0, 0};
             int nv = bus_.Read(id, SCSCL_PRESENT_VOLTAGE, &volt, 1);
-            int nm = bus_.Read(id, SCSCL_PRESENT_TEMPERATURE, &temp, 1);
             int nf = bus_.Read(id, SCSCL_VERSION_L, ver, 2);
-            ESP_LOGI("Servo",
-                     "Probe@%d id=%u ping=%d fw=%d(n=%d) torque=%d(n=%d) volt=%.1fV(n=%d) temp=%dC(n=%d)",
-                     baud, id, ping, (ver[1] << 8) | ver[0], nf, tq, nt, volt / 10.0f, nv, temp, nm);
+            ESP_LOGI("Servo", "Probe id=%u ping=%d fw=%d(n=%d) volt=%.1fV(n=%d)",
+                     id, ping, (ver[1] << 8) | ver[0], nf, volt / 10.0f, nv);
             if (ping > 0) any = true;
         }
         return any;
     }
 
-    void ProbeServos() {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        ESP_LOGI("Servo", "UART idle levels: GPIO6(TX)=%d GPIO7(RX)=%d",
-                 gpio_get_level(GPIO_NUM_6), gpio_get_level(GPIO_NUM_7));
-        // Confirm the TX pad actually drives the line: stream 0x55 and sample the pad input.
-        gpio_input_enable(GPIO_NUM_6);
-        uint8_t pattern[64];
-        memset(pattern, 0x55, sizeof(pattern));
-        uart_write_bytes(UART_NUM_1, pattern, sizeof(pattern));
-        int hi = 0, lo = 0;
-        for (int i = 0; i < 200; i++) {
-            if (gpio_get_level(GPIO_NUM_6)) hi++; else lo++;
-            esp_rom_delay_us(4);
-        }
-        uart_wait_tx_done(UART_NUM_1, pdMS_TO_TICKS(50));
-        ESP_LOGI("Servo", "TX pad activity while streaming: hi=%d lo=%d", hi, lo);
-        bool any = ProbeAt(1000000);
-        const int bauds[] = {500000, 250000, 115200, 57600};
-        for (int baud : bauds) {
-            if (any) break;
-            bus_.end();
-            if (!bus_.begin(UART_NUM_1, baud, 6, 7)) continue;
-            vTaskDelay(pdMS_TO_TICKS(100));
-            any = ProbeAt(baud);
-        }
-        if (!any) {
-            bus_.end();
-            if (bus_.begin(UART_NUM_1, 1000000, 7, 6)) {
-                vTaskDelay(pdMS_TO_TICKS(100));
-                ESP_LOGW("Servo", "Retrying with swapped pins TX=7 RX=6");
-                any = ProbeAt(1000000);
-            }
-        }
-        if (!any) {
-            bus_.end();
-            bus_.begin(UART_NUM_1, 1000000, 6, 7);
-            ESP_LOGW("Servo", "No servo responded at any baud rate");
-        }
+    void EnableTorque() {
         for (u8 id = 1; id <= 2; id++) {
-            int r = bus_.EnableTorque(id, 1);
-            ESP_LOGI("Servo", "Torque enable id=%u ack=%d", id, r);
+            ESP_LOGI("Servo", "Torque enable id=%u ack=%d", id, bus_.EnableTorque(id, 1));
+        }
+    }
+
+    void TryBusRecovery() {
+        if (recovery_attempts_ >= kMaxRecoveryAttempts) return;
+        recovery_attempts_++;
+        ESP_LOGW("Servo", "Bus dead: re-asserting VM_EN (attempt %d/%d)",
+                 recovery_attempts_, kMaxRecoveryAttempts);
+        PulseServoPowerViaPy32(i2c_bus_);
+        // Feetech SCSCL needs time to run its power-on routine before it answers.
+        vTaskDelay(pdMS_TO_TICKS(500));
+        if (ProbeOnce()) {
+            ESP_LOGW("Servo", "Servo bus recovered");
+            bus_alive_ = true;
+            recovery_attempts_ = 0;
+            EnableTorque();
+            EnqueueMove(0, 30, 1500);
+            ResumeScan();
         }
     }
 
     static void IdleScanCb(void* arg) {
         auto* self = static_cast<StackChanServo*>(arg);
+        if (!self->bus_alive_ || self->busy_) return;
         int yaw = (rand() % 51) - 25;
         int pitch = 25 + (rand() % 11);
-        self->MoveTo(yaw, pitch, 1500);
+        self->EnqueueMove(yaw, pitch, 1500);
     }
 
     static void PoseResumeCb(void* arg) {
         auto* self = static_cast<StackChanServo*>(arg);
         ESP_LOGI("Servo", "Pose hold expired, resuming idle scan");
+        self->pose_hold_active_ = false;
         self->ResumeScan();
     }
 
     SCSCL bus_;
+    i2c_master_bus_handle_t i2c_bus_ = nullptr;
+    QueueHandle_t servo_q_ = nullptr;
+    TaskHandle_t servo_task_ = nullptr;
     esp_timer_handle_t idle_timer_ = nullptr;
     esp_timer_handle_t pose_resume_timer_ = nullptr;
-    bool scan_running_ = false;
-    volatile bool anim_running_ = false;
+    volatile bool scan_running_ = false;
+    volatile bool bus_alive_ = false;
+    volatile bool busy_ = false;
+    volatile bool pose_hold_active_ = false;
+    uint8_t recovery_attempts_ = 0;
     int current_yaw_ = 0;
     int current_pitch_ = 30;
 };
 
-
-struct ServoAnimCtx {
-    StackChanServo* servo;
-    int base_yaw;
-    int base_pitch;
-};
-
-void StackChanServo::Nod() {
-    if (anim_running_) {
-        ESP_LOGW("Servo", "Nod ignored: animation already running");
-        return;
-    }
-    anim_running_ = true;
-    PauseScan();
-    auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
-    xTaskCreatePinnedToCore([](void* arg) {
-        auto* c = static_cast<ServoAnimCtx*>(arg);
-        auto* s = c->servo;
-        int y = c->base_yaw, p = c->base_pitch;
-        s->MoveTo(y, p - 10, 400);
-        vTaskDelay(pdMS_TO_TICKS(450));
-        s->MoveTo(y, p + 5, 200);
-        vTaskDelay(pdMS_TO_TICKS(250));
-        s->MoveTo(y, p - 8, 200);
-        vTaskDelay(pdMS_TO_TICKS(250));
-        s->MoveTo(y, p, 300);
-        vTaskDelay(pdMS_TO_TICKS(300));
-        s->anim_running_ = false;
-        s->ResumeScan();
-        delete c;
-        vTaskDelete(nullptr);
-    }, "nod", 2048, ctx, 2, nullptr, 1);
-}
-
-void StackChanServo::Shake() {
-    if (anim_running_) {
-        ESP_LOGW("Servo", "Shake ignored: animation already running");
-        return;
-    }
-    anim_running_ = true;
-    PauseScan();
-    auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
-    xTaskCreatePinnedToCore([](void* arg) {
-        auto* c = static_cast<ServoAnimCtx*>(arg);
-        auto* s = c->servo;
-        int y = c->base_yaw, p = c->base_pitch;
-        s->MoveTo(y - 15, p, 400);
-        vTaskDelay(pdMS_TO_TICKS(450));
-        s->MoveTo(y + 15, p, 200);
-        vTaskDelay(pdMS_TO_TICKS(250));
-        s->MoveTo(y - 10, p, 200);
-        vTaskDelay(pdMS_TO_TICKS(250));
-        s->MoveTo(y, p, 300);
-        vTaskDelay(pdMS_TO_TICKS(300));
-        s->anim_running_ = false;
-        s->ResumeScan();
-        delete c;
-        vTaskDelete(nullptr);
-    }, "shake", 2048, ctx, 2, nullptr, 1);
-}
-
-void StackChanServo::Tilt() {
-    if (anim_running_) return;
-    anim_running_ = true;
-    PauseScan();
-    auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
-    xTaskCreatePinnedToCore([](void* arg) {
-        auto* c = static_cast<ServoAnimCtx*>(arg);
-        auto* s = c->servo;
-        int y = c->base_yaw, p = c->base_pitch;
-        s->MoveTo(y + 10, p - 10, 500);
-        vTaskDelay(pdMS_TO_TICKS(1500));
-        s->MoveTo(y, p, 500);
-        vTaskDelay(pdMS_TO_TICKS(500));
-        s->anim_running_ = false;
-        s->ResumeScan();
-        delete c;
-        vTaskDelete(nullptr);
-    }, "tilt", 2048, ctx, 2, nullptr, 1);
-}
-
 void StackChanServo::HoldPose(int yaw_deg, int pitch_deg) {
-    if (anim_running_) {
-        ESP_LOGW("Servo", "HoldPose ignored: animation already running");
-        return;
-    }
+    pose_hold_active_ = true;
     PauseScan();
-    MoveTo(yaw_deg, pitch_deg, 600);
+    EnqueueMove(yaw_deg, pitch_deg, 600);
     if (pose_resume_timer_ == nullptr) {
         esp_timer_create_args_t args = {};
         args.callback = &StackChanServo::PoseResumeCb;
@@ -416,6 +442,49 @@ static bool EnableServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus) {
     ESP_LOGW(TAG, "PY32 not found after 10 attempts");
     i2c_master_bus_rm_device(dev);
     return false;
+}
+
+// Power-cycle the VM (servo) rail. Whether the bus answers at boot has proven to
+// be non-deterministic for identical firmware, so re-asserting the enable pin is
+// both the recovery path and the test for a latched-off rail.
+static bool PulseServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus) {
+    if (i2c_bus == nullptr) return false;
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = 0x6F,
+        .scl_speed_hz = 100000,
+        .scl_wait_us = 0,
+        .flags = { .disable_ack_check = 0 },
+    };
+    i2c_master_dev_handle_t dev = nullptr;
+    if (i2c_master_bus_add_device(i2c_bus, &dev_cfg, &dev) != ESP_OK) {
+        ESP_LOGE("Servo", "VM_EN pulse: PY32 device add failed");
+        return false;
+    }
+
+    auto poke = [dev](uint8_t reg, bool set) {
+        uint8_t old = 0;
+        if (i2c_master_transmit_receive(dev, &reg, 1, &old, 1, 200) != ESP_OK) return false;
+        const uint8_t val = set ? (uint8_t)(old | 0x01) : (uint8_t)(old & 0xFE);
+        uint8_t wr[2] = {reg, val};
+        return i2c_master_transmit(dev, wr, 2, 200) == ESP_OK;
+    };
+
+    bool ok = poke(0x05, false);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (!poke(0x03, true)) ok = false;
+    if (!poke(0x0B, false)) ok = false;
+    if (!poke(0x09, true)) ok = false;
+    if (!poke(0x05, true)) ok = false;
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    uint8_t out_reg = 0x05, out = 0xFF, in_reg = 0x07, in = 0xFF;
+    i2c_master_transmit_receive(dev, &out_reg, 1, &out, 1, 200);
+    i2c_master_transmit_receive(dev, &in_reg, 1, &in, 1, 200);
+    ESP_LOGW("Servo", "VM_EN pulse done: 0x05=0x%02X pad 0x07=0x%02X i2c=%s",
+             out, in, ok ? "OK" : "FAIL");
+    i2c_master_bus_rm_device(dev);
+    return ok;
 }
 
 namespace shizhou_avatar {
@@ -2256,7 +2325,7 @@ public:
         py32_found_ = EnableServoPowerViaPy32(i2c_bus_);
         if (py32_found_) {
             vTaskDelay(pdMS_TO_TICKS(200));
-            servo_ok_ = servo_.Begin();
+            servo_ok_ = servo_.Begin(i2c_bus_);
             InitializePy32LedDevice();
             RegisterLedMcpTools();
             if (servo_ok_) {

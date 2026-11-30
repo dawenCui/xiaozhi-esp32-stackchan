@@ -44,6 +44,7 @@ bool SCSerial::begin(uart_port_t uart_num, int baud_rate, int tx_pin, int rx_pin
     esp_err_t ret = uart_driver_install(uart_num, buf_size, buf_size, 0, NULL, 0);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to install UART driver: %s", esp_err_to_name(ret));
+        this->uart_num = UART_NUM_MAX;
         return false;
     }
 
@@ -51,6 +52,7 @@ bool SCSerial::begin(uart_port_t uart_num, int baud_rate, int tx_pin, int rx_pin
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to configure UART: %s", esp_err_to_name(ret));
         uart_driver_delete(uart_num);
+        this->uart_num = UART_NUM_MAX;
         return false;
     }
 
@@ -58,6 +60,7 @@ bool SCSerial::begin(uart_port_t uart_num, int baud_rate, int tx_pin, int rx_pin
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to set UART pins: %s", esp_err_to_name(ret));
         uart_driver_delete(uart_num);
+        this->uart_num = UART_NUM_MAX;
         return false;
     }
 
@@ -80,34 +83,42 @@ int SCSerial::readSCS(unsigned char *nDat, int nLen)
 
     int Size        = 0;
     int64_t t_begin = esp_timer_get_time() / 1000;  // Convert to milliseconds
-    int64_t t_user;
 
-    while (1) {
+    // Batch-read whatever the driver already buffered. One byte per poll spins
+    // for as long as configTICK_RATE_HZ makes pdMS_TO_TICKS(1) round to zero
+    // ticks (it does at 100 Hz), which starves equal-priority tasks.
+    while (Size < nLen) {
         size_t available = 0;
         uart_get_buffered_data_len(uart_num, &available);
 
         if (available > 0) {
-            unsigned char byte;
-            int len = uart_read_bytes(uart_num, &byte, 1, 0);
-            if (len > 0) {
-                if (nDat) {
-                    nDat[Size] = byte;
+            unsigned char scratch[16];
+            int want = (int)available;
+            if (want > nLen - Size) {
+                want = nLen - Size;
+            }
+            unsigned char* dst;
+            if (nDat) {
+                dst = nDat + Size;
+            } else {
+                if (want > (int)sizeof(scratch)) {
+                    want = (int)sizeof(scratch);
                 }
-                Size++;
+                dst = scratch;
+            }
+            int len = uart_read_bytes(uart_num, dst, want, 0);
+            if (len > 0) {
+                Size += len;
                 t_begin = esp_timer_get_time() / 1000;
+                continue;
             }
         }
 
-        if (Size >= nLen) {
+        if ((esp_timer_get_time() / 1000) - t_begin > static_cast<int64_t>(IOTimeOut)) {
             break;
         }
 
-        t_user = (esp_timer_get_time() / 1000) - t_begin;
-        if (t_user > IOTimeOut) {
-            break;
-        }
-
-        vTaskDelay(1 / portTICK_PERIOD_MS);
+        vTaskDelay(1);
     }
 
     return Size;
