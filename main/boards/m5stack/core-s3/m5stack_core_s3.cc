@@ -661,33 +661,56 @@ private:
         Draw();
     }
 
+    struct FaceColors {
+        lv_color_t ball;
+        lv_color_t ink;
+        lv_color_t coral;
+        lv_color_t amber;
+        lv_color_t sky;
+        lv_color_t lavender;
+        lv_color_t cheek;
+        lv_color_t blush;
+    };
+
+    static FaceColors MakeColors() {
+        FaceColors c;
+        c.ball     = lv_color_make(0xF2, 0xEF, 0xE9);
+        c.ink      = lv_color_make(0x0A, 0x0A, 0x0E);
+        c.coral    = lv_color_make(0xFF, 0x7A, 0x8A);
+        c.amber    = lv_color_make(0xFF, 0xC2, 0x4D);
+        c.sky      = lv_color_make(0x6F, 0xC3, 0xFF);
+        c.lavender = lv_color_make(0xB7, 0xA6, 0xFF);
+        c.cheek    = lv_color_make(0xF7, 0xC3, 0xC5);
+        c.blush    = lv_color_make(0xF9, 0xAF, 0xB5);
+        return c;
+    }
+
+    static constexpr int kFaceCx = 160;
+    static constexpr int kFaceCy = 120;
+    static constexpr int kFaceR = 103;
+    static constexpr int kEyeLx = 132;
+    static constexpr int kEyeRx = 188;
+    static constexpr int kEyeY = 116;
+    static constexpr int kMouthCx = 160;
+    static constexpr int kMouthY = 168;
+
     void Draw() {
         if (!canvas_) return;
         const lv_color_t bg = lv_color_make(0x00, 0x00, 0x00);
-        const lv_color_t fg = lv_color_make(0xFF, 0xFF, 0xFF);
 
         lv_canvas_fill_bg(canvas_, bg, LV_OPA_COVER);
         lv_layer_t layer;
         lv_canvas_init_layer(canvas_, &layer);
 
-        DrawMouth(&layer, fg, bg);
-        DrawEye(&layer, fg, bg, false);
-        DrawEye(&layer, fg, bg, true);
-        DrawOverlay(&layer, fg, bg);
+        const FaceColors c = MakeColors();
+        FillCircle(&layer, kFaceCx, kFaceCy, kFaceR, c.ball);
+        DrawCheeks(&layer, c);
+        DrawEye(&layer, c, true);
+        DrawEye(&layer, c, false);
+        DrawMouth(&layer, c);
+        DrawOverlay(&layer, c);
 
         lv_canvas_finish_layer(canvas_, &layer);
-    }
-
-    void FillRect(lv_layer_t* layer, int x, int y, int w, int h, lv_color_t c) {
-        if (w <= 0 || h <= 0) return;
-        lv_draw_rect_dsc_t d;
-        lv_draw_rect_dsc_init(&d);
-        d.bg_color = c;
-        d.bg_opa = LV_OPA_COVER;
-        d.radius = 0;
-        d.border_width = 0;
-        lv_area_t a = {x, y, x + w - 1, y + h - 1};
-        lv_draw_rect(layer, &d, &a);
     }
 
     void FillCircle(lv_layer_t* layer, int cx, int cy, int r, lv_color_t c) {
@@ -753,300 +776,278 @@ private:
         lv_draw_line(layer, &d);
     }
 
-    void DrawMouth(lv_layer_t* layer, lv_color_t fg, lv_color_t bg) {
-        const int cx = 163;
-        const int cy = 148 + (int)(breath_ * 3.0f);
-        const int y_off = (int)(breath_ * 2.0f);
+    void DrawMouth(lv_layer_t* layer, const FaceColors& c) {
+        const int cx = kMouthCx;
+        const int cy = kMouthY + (int)(breath_ * 2.0f);
+        const lv_color_t ink = c.ink;
 
         switch (expression_) {
-            case Expression::Cool:
-                DrawLine(layer, cx - 12, cy + y_off + 2, cx + 12, cy + y_off, 3, true, fg);
+            case Expression::Angry:
+                DrawLine(layer, cx - 12, cy, cx + 12, cy, 5, true, ink);
                 return;
+            case Expression::Cool:
             case Expression::Confident:
-                DrawLine(layer, cx - 14, cy + y_off + 3, cx + 14, cy + y_off, 3, true, fg);
+                DrawLine(layer, cx + 6, cy - 2, cx + 24, cy - 6, 5, true, ink);
+                return;
+            case Expression::Crying:
+                DrawLine(layer, cx - 12, cy, cx - 6, cy - 4, 4, true, ink);
+                DrawLine(layer, cx - 6, cy - 4, cx, cy, 4, true, ink);
+                DrawLine(layer, cx, cy, cx + 6, cy + 4, 4, true, ink);
+                DrawLine(layer, cx + 6, cy + 4, cx + 12, cy, 4, true, ink);
+                return;
+            case Expression::Kissy:
+                FillRoundRect(layer, cx - 6, cy - 9, 12, 18, 6, c.coral);
+                return;
+            case Expression::Shocked:
+            case Expression::Surprised:
+                FillRoundRect(layer, cx - 6, cy - 6, 13, 15, 6, ink);
+                return;
+            case Expression::Laughing:
+                FillRoundRect(layer, cx - 14, cy - 8, 28, 24, 12, ink);
+                FillRoundRect(layer, cx - 6, cy + 4, 12, 8, 4, c.coral);
                 return;
             case Expression::Silly:
-                DrawLine(layer, cx - 13, cy + y_off + 4, cx + 13, cy + y_off, 3, true, fg);
-                return;
-            case Expression::Embarrassed:
-                DrawLine(layer, cx - 12, cy + y_off, cx + 12, cy + y_off, 3, true, fg);
-                return;
-            case Expression::Kissy: {
-                int my = cy + y_off;
-                DrawArc(layer, cx, my - 6, 6, 270, 450, 3, fg, false);
-                DrawArc(layer, cx, my + 6, 6, 270, 450, 3, fg, false);
-                FillCircle(layer, cx, my, 2, fg);
-                return;
-            }
-            case Expression::Winking:
-                DrawArc(layer, cx, cy + y_off - 5, 12, 0, 180, 3, fg);
-                return;
-            case Expression::Laughing: {
-                int y_top = cy + y_off - 28;
-                FillRoundRect(layer, cx - 40, y_top, 80, 30, 12, fg);
-                return;
-            }
             case Expression::Funny:
-                FillRoundRect(layer, cx - 25, cy + y_off - 10, 50, 20, 8, fg);
+            case Expression::Delicious:
+                FillRoundRect(layer, cx - 11, cy - 9, 22, 14, 7, ink);
+                FillRoundRect(layer, cx - 5, cy + 1, 10, 11, 5, c.coral);
                 return;
-            case Expression::Relaxed:
-                DrawLine(layer, cx - 20, cy + y_off, cx + 20, cy + y_off, 4, true, fg);
-                return;
-            case Expression::Delicious: {
-                int h = 4 + (int)((60 - 4) * 0.3f);
-                int w = 50 + (int)((90 - 50) * 0.7f);
-                FillRoundRect(layer, cx - w / 2, cy + y_off - h / 2, w, h, 7, fg);
-                return;
-            }
-            case Expression::Shocked: {
-                FillRoundRect(layer, cx - 25, cy + y_off - 30, 50, 60, 10, fg);
-                return;
-            }
-            case Expression::Surprised: {
-                int h = 4 + (int)((60 - 4) * 0.5f);
-                int w = 50 + (int)((90 - 50) * 0.5f);
-                FillRoundRect(layer, cx - w / 2, cy + y_off - h / 2, w, h, 12, fg);
-                return;
-            }
-            case Expression::Thinking: {
-                DrawLine(layer, cx - 15, cy + y_off, cx + 15, cy + y_off, 3, true, fg);
-                return;
-            }
-            case Expression::Confused: {
-                DrawLine(layer, cx - 15, cy + y_off, cx + 15, cy + y_off + 2, 3, true, fg);
-                return;
-            }
-            default: {
-                int h = 4 + (int)((60 - 4) * mouth_open_);
-                int w = 50 + (int)((90 - 50) * (1.0f - mouth_open_));
-                int radius = (int)(mouth_open_ * 10);
-                FillRoundRect(layer, cx - w / 2, cy + y_off - h / 2, w, h, radius, fg);
-                return;
-            }
+            default:
+                break;
+        }
+
+        if (mouth_open_ > 0.0f) {
+            int h = 6 + (int)(28.0f * mouth_open_);
+            int w = 40 - (int)(12.0f * mouth_open_);
+            int r = h / 2;
+            if (r > 12) r = 12;
+            FillRoundRect(layer, cx - w / 2, cy - h / 2, w, h, r, ink);
+            int tw = w / 3;
+            int th = h / 3;
+            if (tw < 4) tw = 4;
+            if (th < 3) th = 3;
+            FillRoundRect(layer, cx - tw / 2, cy + h / 2 - th - 2, tw, th, th / 2, c.coral);
         }
     }
 
-    void DrawEye(lv_layer_t* layer, lv_color_t fg, lv_color_t bg, bool is_left) {
-        if (expression_ == Expression::Cool) return;
+    bool HasCheeks() const {
+        switch (expression_) {
+            case Expression::Happy:
+            case Expression::Loving:
+            case Expression::Kissy:
+            case Expression::Silly:
+            case Expression::Winking:
+            case Expression::Laughing:
+            case Expression::Funny:
+            case Expression::Delicious:
+                return true;
+            default:
+                return false;
+        }
+    }
 
-        const int cx_base = is_left ? 230 : 90;
-        const int cy_base_y = is_left ? 96 : 93;
-        const int cy = cy_base_y + (int)(breath_ * 3.0f);
+    void DrawCheeks(lv_layer_t* layer, const FaceColors& c) {
+        if (expression_ == Expression::Embarrassed) {
+            FillRoundRect(layer, 108 - 17, 150 - 10, 34, 20, 10, c.blush);
+            FillRoundRect(layer, 212 - 17, 150 - 10, 34, 20, 10, c.blush);
+            return;
+        }
+        if (!HasCheeks()) return;
+        FillRoundRect(layer, 111 - 14, 151 - 8, 28, 17, 8, c.cheek);
+        FillRoundRect(layer, 209 - 14, 151 - 8, 28, 17, 8, c.cheek);
+    }
+
+    void DrawDrop(lv_layer_t* layer, int x, int y, int s, lv_color_t col) {
+        FillCircle(layer, x, y + s / 2, s, col);
+        FillTriangle(layer, x - s + 1, y + s / 2, x + s - 1, y + s / 2, x, y - s * 2, col);
+    }
+
+    void DrawHeart(lv_layer_t* layer, int cx, int cy, int s, lv_color_t col,
+                   lv_color_t glint_col, bool glint) {
+        int r = s * 55 / 100;
+        int dx = s * 48 / 100;
+        int dy = s * 22 / 100;
+        FillCircle(layer, cx - dx, cy - dy, r, col);
+        FillCircle(layer, cx + dx, cy - dy, r, col);
+        FillTriangle(layer, cx - s * 98 / 100, cy, cx + s * 98 / 100, cy,
+                     cx, cy + s * 112 / 100, col);
+        if (glint) {
+            FillCircle(layer, cx - s * 38 / 100, cy - s * 44 / 100, 3, glint_col);
+        }
+    }
+
+    void DrawEye(lv_layer_t* layer, const FaceColors& c, bool left) {
+        if (expression_ == Expression::Cool) return;
 
         float gh, gv;
         GetGazeOverride(&gh, &gv);
-        const int off_x = (int)(gh * 3.0f);
-        const int off_y = (int)(gv * 3.0f);
+        const int x = (left ? kEyeLx : kEyeRx) + (int)(gh * 7.0f);
+        const int y = kEyeY + (int)(breath_ * 2.0f) + (int)(gv * 7.0f);
+        const lv_color_t ink = c.ink;
+        const bool blink = eye_open_ratio_ <= 0.0f;
 
-        if (overlay_.heart_eyes) {
-            const lv_color_t red = lv_color_make(0xFF, 0x40, 0x70);
-            int hcx = cx_base + off_x;
-            int hcy = cy + off_y;
-            FillCircle(layer, hcx - 6, hcy - 3, 7, red);
-            FillCircle(layer, hcx + 6, hcy - 3, 7, red);
-            FillTriangle(layer, hcx - 12, hcy + 1, hcx + 12, hcy + 1, hcx, hcy + 13, red);
-            return;
-        }
+        auto pill = [&](int w, int h, int dy) {
+            FillRoundRect(layer, x - w / 2, y + dy, w, h, (w < h ? w : h) / 2, ink);
+        };
+        auto glint = [&](int dx, int dy, lv_color_t col) {
+            FillCircle(layer, x + dx, y + dy, 3, col);
+        };
+        auto blink_slit = [&]() {
+            FillRoundRect(layer, x - 16, y - 5, 32, 10, 5, ink);
+        };
+        auto arc_eye = [&](int r, int width) {
+            DrawArc(layer, x, y + r * 32 / 100, r, 202, 338, width, ink, true);
+        };
 
-        if (expression_ == Expression::Shocked) {
-            FillCircle(layer, cx_base, cy, 13, fg);
-            FillCircle(layer, cx_base, cy, 3, bg);
-            return;
-        }
-
-        if (expression_ == Expression::Surprised) {
-            FillCircle(layer, cx_base, cy, 10, fg);
-            return;
-        }
-
-        if (expression_ == Expression::Confused) {
-            int r = is_left ? 8 : 6;
-            FillCircle(layer, cx_base + off_x, cy + off_y, r, fg);
-            return;
-        }
-
-        if (expression_ == Expression::Winking) {
-            if (is_left) {
-                DrawLine(layer, cx_base + 8, cy - 4, cx_base - 8, cy, 5, true, fg);
-                DrawLine(layer, cx_base - 8, cy, cx_base + 8, cy + 4, 5, true, fg);
-            } else {
-                FillCircle(layer, cx_base, cy, 8, fg);
+        switch (expression_) {
+            case Expression::Happy:
+            case Expression::Kissy:
+            case Expression::Funny:
+            case Expression::Delicious:
+                arc_eye(17, 11);
+                return;
+            case Expression::Laughing:
+                arc_eye(19, 12);
+                return;
+            case Expression::Angry:
+                if (left) DrawLine(layer, x - 16, y - 3, x + 16, y + 3, 14, true, ink);
+                else      DrawLine(layer, x - 16, y + 3, x + 16, y - 3, 14, true, ink);
+                return;
+            case Expression::Sad:
+            case Expression::Crying:
+                if (blink) { blink_slit(); return; }
+                if (left) DrawLine(layer, x - 15, y + 3, x + 15, y - 3, 15, true, ink);
+                else      DrawLine(layer, x - 15, y - 3, x + 15, y + 3, 15, true, ink);
+                return;
+            case Expression::Sleepy:
+            case Expression::Confident:
+            case Expression::Relaxed:
+                FillRoundRect(layer, x - 16, y - 3, 33, 13, 6, ink);
+                return;
+            case Expression::Loving:
+                DrawHeart(layer, x, y, 16, c.coral, c.ball, true);
+                return;
+            case Expression::Shocked:
+                FillRoundRect(layer, x - 20, y - 27, 40, 54, 20, ink);
+                glint(-7, -12, c.amber);
+                return;
+            case Expression::Thinking:
+                if (blink) { blink_slit(); return; }
+                FillRoundRect(layer, x + 2 - 12, y - 33, 25, 50, 12, ink);
+                glint(-4, -22, c.amber);
+                return;
+            case Expression::Surprised:
+                if (blink) { blink_slit(); return; }
+                FillRoundRect(layer, x - 17, y - 24, 34, 48, 17, ink);
+                glint(-6, -10, c.amber);
+                return;
+            case Expression::Confused:
+                if (blink) { blink_slit(); return; }
+                if (left) DrawLine(layer, x - 5, y - 13, x + 5, y + 13, 25, true, ink);
+                else      DrawLine(layer, x + 1, y - 12, x - 1, y + 12, 24, true, ink);
+                glint(-5, -14, c.sky);
+                return;
+            case Expression::Embarrassed:
+                if (blink) { blink_slit(); return; }
+                FillRoundRect(layer, x - 13, y - 20, 26, 54, 13, ink);
+                glint(-6, -8, c.coral);
+                return;
+            case Expression::Silly:
+                if (left) {
+                    arc_eye(17, 11);
+                } else {
+                    if (blink) {
+                        blink_slit();
+                    } else {
+                        pill(26, 54, -27);
+                        glint(-6, -15, c.coral);
+                    }
+                }
+                return;
+            case Expression::Winking:
+                if (left) {
+                    pill(26, 54, -27);
+                    glint(-6, -15, c.coral);
+                } else {
+                    arc_eye(17, 11);
+                }
+                return;
+            default: {
+                if (blink) { blink_slit(); return; }
+                pill(26, 54, -27);
+                return;
             }
-            return;
-        }
-
-        if (expression_ == Expression::Silly) {
-            int r = 8;
-            FillCircle(layer, cx_base + off_x, cy + off_y, r, fg);
-            int x0 = cx_base + off_x - r;
-            int y0 = cy + off_y;
-            int w = r * 2 + 4;
-            int h = r + 2;
-            if (!is_left) h += 2;
-            FillCircle(layer, cx_base + off_x, cy + off_y, (int)(r / 1.5f), bg);
-            FillRect(layer, x0, y0, w, h, bg);
-            return;
-        }
-
-        if (expression_ == Expression::Laughing) {
-            int r = 8;
-            FillCircle(layer, cx_base + off_x, cy + off_y, r, fg);
-            int x0 = cx_base + off_x - r - 2;
-            int y0 = cy + off_y;
-            int w = r * 2 + 8;
-            int h = r + 4;
-            FillCircle(layer, cx_base + off_x, cy + off_y, (int)(r / 1.5f), bg);
-            FillRect(layer, x0, y0, w, h, bg);
-            return;
-        }
-
-        if (expression_ == Expression::Sleepy) {
-            if (is_left) {
-                DrawLine(layer, cx_base - 8 + off_x, cy - 2 + off_y,
-                                cx_base + 8 + off_x, cy + 2 + off_y, 4, true, fg);
-            } else {
-                DrawLine(layer, cx_base - 8 + off_x, cy + 2 + off_y,
-                                cx_base + 8 + off_x, cy - 2 + off_y, 4, true, fg);
-            }
-            return;
-        }
-
-        if (expression_ == Expression::Relaxed) {
-            int r = 8;
-            FillCircle(layer, cx_base + off_x, cy + off_y, r, fg);
-            int x0 = cx_base + off_x - r - 1;
-            int y0 = cy + off_y - 1;
-            int w = r * 2 + 6;
-            int h = r + 3;
-            FillCircle(layer, cx_base + off_x, cy + off_y, (int)(r / 1.5f), bg);
-            FillRect(layer, x0, y0, w, h, bg);
-            return;
-        }
-
-        const int r = 8;
-
-        if (eye_open_ratio_ > 0) {
-            FillCircle(layer, cx_base + off_x, cy + off_y, r, fg);
-
-            if (expression_ == Expression::Angry || expression_ == Expression::Sad || expression_ == Expression::Crying) {
-                int x0 = cx_base + off_x - r;
-                int y0 = cy + off_y - r;
-                int x1 = x0 + r * 2;
-                int y1 = y0;
-                bool sad = (expression_ == Expression::Sad || expression_ == Expression::Crying);
-                int x2 = ((!is_left) != (!sad)) ? x0 : x1;
-                int y2 = y0 + r;
-                FillTriangle(layer, x0, y0, x1, y1, x2, y2, bg);
-            }
-
-            if (expression_ == Expression::Happy
-                || expression_ == Expression::Kissy || expression_ == Expression::Funny
-                || expression_ == Expression::Delicious) {
-                FillCircle(layer, cx_base + off_x, cy + off_y, r + 2, bg);
-                DrawArc(layer, cx_base + off_x, cy + off_y + r,
-                        r, 180, 360, 3, fg, true);
-            }
-        } else {
-            FillRect(layer, cx_base - r + off_x, cy - 2 + off_y, r * 2, 4, fg);
         }
     }
 
-    void DrawOverlay(lv_layer_t* layer, lv_color_t fg, lv_color_t bg) {
+    void DrawOverlay(lv_layer_t* layer, const FaceColors& c) {
+        if (expression_ == Expression::Sad) {
+            DrawDrop(layer, 118, 144, 4, c.sky);
+        }
         if (overlay_.tear) {
-            const lv_color_t blue = lv_color_make(0x40, 0xA0, 0xFF);
-            int tx = 90;
-            int ty = 115 + (int)(breath_ * 3.0f);
-            FillCircle(layer, tx, ty, 7, blue);
-            FillTriangle(layer, tx - 6, ty - 2, tx + 6, ty - 2, tx, ty - 15, blue);
+            DrawDrop(layer, 116, 142, 5, c.sky);
+            DrawDrop(layer, 204, 142, 5, c.sky);
         }
-
-        if (overlay_.cheek_blush) {
-            const lv_color_t pink = lv_color_make(0xFF, 0x64, 0x82);
-            for (int i = 0; i < 3; i++) {
-                int x_start = 47 + i * 8;
-                int x_end = x_start + 6;
-                DrawLine(layer, x_start, 138, x_end, 130, 3, true, pink);
-            }
-            for (int i = 0; i < 3; i++) {
-                int x_start = 251 + i * 8;
-                int x_end = x_start + 6;
-                DrawLine(layer, x_start, 138, x_end, 130, 3, true, pink);
-            }
+        if (overlay_.heart_eyes) {
+            DrawHeart(layer, 218, 78, 9, c.coral, c.coral, false);
         }
-
-        if (overlay_.cool_glasses) {
-            FillRoundRect(layer, 85, 84, 50, 24, 5, fg);
-            FillRoundRect(layer, 185, 84, 50, 24, 5, fg);
-            DrawLine(layer, 85, 84, 235, 84, 2, false, fg);
-        }
-
-        if (overlay_.excl_mark) {
-            DrawLine(layer, 291, 50, 291, 68, 4, true, fg);
-            FillCircle(layer, 291, 76, 2, fg);
-        }
-
-        if (overlay_.think_bubble) {
-            FillRoundRect(layer, 245, 47, 50, 25, 12, fg);
-            FillCircle(layer, 258, 60, 3, bg);
-            FillCircle(layer, 270, 60, 3, bg);
-            FillCircle(layer, 282, 60, 3, bg);
-            FillCircle(layer, 273, 85, 6, fg);
-            FillCircle(layer, 258, 110, 4, fg);
-        }
-
-        if (overlay_.star_burst) {
-            const int cx_s = 290, cy_s = 60;
-            FillRect(layer, cx_s - 3, cy_s - 3, 6, 6, fg);
-            FillTriangle(layer, cx_s, cy_s - 18, cx_s - 3, cy_s - 3, cx_s + 3, cy_s - 3, fg);
-            FillTriangle(layer, cx_s, cy_s + 18, cx_s - 3, cy_s + 3, cx_s + 3, cy_s + 3, fg);
-            FillTriangle(layer, cx_s - 18, cy_s, cx_s - 3, cy_s - 3, cx_s - 3, cy_s + 3, fg);
-            FillTriangle(layer, cx_s + 18, cy_s, cx_s + 3, cy_s - 3, cx_s + 3, cy_s + 3, fg);
-        }
-
-        if (overlay_.wave_squiggle) {
-            DrawLine(layer, 148, 28, 154, 24, 2, true, fg);
-            DrawLine(layer, 154, 24, 160, 28, 2, true, fg);
-            DrawLine(layer, 160, 28, 166, 24, 2, true, fg);
-            DrawLine(layer, 166, 24, 172, 28, 2, true, fg);
-        }
-
-        if (overlay_.drool) {
-            const lv_color_t blue = lv_color_make(0x40, 0xA0, 0xFF);
-            int dx = 143;
-            int dy = 168 + (int)(breath_ * 3.0f);
-            FillCircle(layer, dx, dy, 4, blue);
-            FillTriangle(layer, dx - 3, dy - 2, dx + 3, dy - 2, dx, dy - 8, blue);
-        }
-
-        if (overlay_.laugh_lines) {
-            DrawLine(layer, 210, 150, 220, 142, 3, true, fg);
-            DrawLine(layer, 218, 156, 228, 148, 3, true, fg);
-        }
-
-        if (overlay_.question_mark) {
-            DrawArc(layer, 290, 50, 7, 180, 90, 4, fg, true);
-            FillCircle(layer, 290, 67, 3, fg);
-        }
-
-        if (overlay_.zzz) {
-            auto draw_z = [&](int cx_z, int cy_z, int size, int w) {
-                int h = size / 2;
-                DrawLine(layer, cx_z - h, cy_z - h, cx_z + h, cy_z - h, w, false, fg);
-                DrawLine(layer, cx_z + h, cy_z - h, cx_z - h, cy_z + h, w, false, fg);
-                DrawLine(layer, cx_z - h, cy_z + h, cx_z + h, cy_z + h, w, false, fg);
-            };
-            draw_z(258, 80, 8, 2);
-            draw_z(270, 70, 10, 3);
-            draw_z(286, 55, 14, 3);
-        }
-
         if (overlay_.kiss_heart) {
-            const lv_color_t red = lv_color_make(0xFF, 0x40, 0x70);
-            int hx = 195;
-            int hy = 130;
-            FillCircle(layer, hx - 3, hy - 1, 4, red);
-            FillCircle(layer, hx + 3, hy - 1, 4, red);
-            FillTriangle(layer, hx - 6, hy + 1, hx + 6, hy + 1, hx, hy + 8, red);
+            DrawHeart(layer, 196, 148, 8, c.coral, c.coral, false);
+        }
+        if (overlay_.cool_glasses) {
+            FillRoundRect(layer, 96, 94, 54, 34, 17, c.ink);
+            FillRoundRect(layer, 170, 94, 54, 34, 17, c.ink);
+            FillRoundRect(layer, 150, 105, 20, 8, 4, c.ink);
+            DrawLine(layer, 108, 110, 120, 101, 3, true, c.sky);
+            DrawLine(layer, 182, 110, 194, 101, 3, true, c.sky);
+        }
+        if (overlay_.excl_mark) {
+            FillRoundRect(layer, 272, 44, 7, 21, 3, c.amber);
+            FillCircle(layer, 275, 75, 4, c.amber);
+        }
+        if (overlay_.think_bubble) {
+            for (int i = 0; i < 3; i++) {
+                FillCircle(layer, 262 + i * 13, 54, 4, c.amber);
+            }
+        }
+        if (overlay_.star_burst) {
+            DrawLine(layer, 278, 44, 278, 62, 3, true, c.amber);
+            DrawLine(layer, 269, 53, 287, 53, 3, true, c.amber);
+        }
+        if (overlay_.drool) {
+            DrawDrop(layer, 178, 178, 4, c.sky);
+        }
+        if (overlay_.laugh_lines || expression_ == Expression::Laughing ||
+            expression_ == Expression::Funny) {
+            DrawLine(layer, 54, 100, 41, 92, 3, true, c.coral);
+            DrawLine(layer, 51, 114, 38, 111, 3, true, c.coral);
+            DrawLine(layer, 266, 100, 279, 92, 3, true, c.coral);
+            DrawLine(layer, 269, 114, 282, 111, 3, true, c.coral);
+        }
+        if (overlay_.question_mark) {
+            DrawArc(layer, 272, 53, 9, 198, 342, 3, c.sky, true);
+            DrawLine(layer, 272, 62, 272, 66, 3, true, c.sky);
+            FillCircle(layer, 272, 74, 3, c.sky);
+        }
+        if (overlay_.zzz) {
+            auto draw_z = [&](int zx, int zy, int s) {
+                DrawLine(layer, zx, zy, zx + s, zy, 3, true, c.lavender);
+                DrawLine(layer, zx + s, zy, zx, zy + s * 82 / 100, 3, true, c.lavender);
+                DrawLine(layer, zx, zy + s * 82 / 100, zx + s, zy + s * 82 / 100, 3, true, c.lavender);
+            };
+            draw_z(254, 56, 14);
+            draw_z(271, 42, 11);
+            draw_z(285, 31, 9);
+        }
+        if (expression_ == Expression::Angry) {
+            DrawLine(layer, 213, 65, 213, 71, 3, true, c.coral);
+            DrawLine(layer, 213, 81, 213, 87, 3, true, c.coral);
+            DrawLine(layer, 202, 76, 208, 76, 3, true, c.coral);
+            DrawLine(layer, 218, 76, 224, 76, 3, true, c.coral);
+        }
+        if (expression_ == Expression::Relaxed) {
+            DrawArc(layer, 259, 58, 9, 200, 340, 3, c.sky, true);
+            DrawArc(layer, 264, 71, 9, 200, 340, 3, c.sky, true);
         }
     }
 
