@@ -1,5 +1,14 @@
 # An MCP-based Chatbot
 
+> **这是 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 的 StackChan fork。** 目标硬件是 M5Stack StackChan（CoreS3 + K151 舵机底座），带头部动作 MCP 工具、触摸中断、电台播放、代码绘制的表情头像。
+>
+> 本仓库**只放源码，不放编译好的固件**。烧到自己的机器上：
+> ```sh
+> python3 scripts/build.py m5stack/core-s3     # 配置 + 编译
+> idf.py -p /dev/cu.usbmodem14101 flash        # 5 个分区一次刷完
+> ```
+> 环境与可复现性说明见 [BUILD.md](BUILD.md)，功能与硬件前提见 [docs/stackchan.md](docs/stackchan.md)，与上游的合并关系见 [UPSTREAM.md](UPSTREAM.md)。
+
 (English | [中文](README_zh.md) | [日本語](README_ja.md))
 
 ## Introduction
