@@ -2,6 +2,7 @@
 #define RADIO_STREAM_RECEIVER_H
 
 #include <esp_http_server.h>
+#include <esp_timer.h>
 #include <functional>
 #include <map>
 #include <memory>
@@ -55,6 +56,10 @@ private:
     
     // 单例访问（用于 static handler）
     static RadioStreamReceiver* instance_;
+    
+    // 延迟重新启用语音处理的定时器（防止切换电台时的窗口期）
+    esp_timer_handle_t voice_reenable_timer_ = nullptr;
+    static void VoiceReenableCallback(void* arg);
 };
 
 #endif  // RADIO_STREAM_RECEIVER_H

@@ -55,11 +55,27 @@ bool RadioStreamReceiver::Start() {
     };
     httpd_register_uri_handler(server_, &ws_uri);
 
+    // 创建延迟重新启用语音处理的定时器
+    if (voice_reenable_timer_ == nullptr) {
+        esp_timer_create_args_t timer_args = {};
+        timer_args.callback = VoiceReenableCallback;
+        timer_args.arg = this;
+        timer_args.name = "voice_reenable";
+        timer_args.dispatch_method = ESP_TIMER_TASK;
+        timer_args.skip_unhandled_events = true;
+        esp_timer_create(&timer_args, &voice_reenable_timer_);
+    }
+
     ESP_LOGI(TAG, "WebSocket server started on port %d", port_);
     return true;
 }
 
 void RadioStreamReceiver::Stop() {
+    if (voice_reenable_timer_ != nullptr) {
+        esp_timer_stop(voice_reenable_timer_);
+        esp_timer_delete(voice_reenable_timer_);
+        voice_reenable_timer_ = nullptr;
+    }
     if (server_ != nullptr) {
         httpd_stop(server_);
         server_ = nullptr;
@@ -184,6 +200,11 @@ void RadioStreamReceiver::HandleBinaryFrame(httpd_req_t* req, const uint8_t* dat
 void RadioStreamReceiver::AddClient(httpd_req_t* req) {
     int sock_fd = httpd_req_to_sockfd(req);
     if (clients_.find(sock_fd) == clients_.end()) {
+        // 取消延迟重新启用语音处理的定时器（如果有）
+        if (voice_reenable_timer_ != nullptr) {
+            esp_timer_stop(voice_reenable_timer_);
+        }
+
         // 启用音频输出（和 PlaySound 一样）
         if (!audio_service_.IsOutputEnabled()) {
             ESP_LOGI(TAG, "Enabling audio output for radio streaming");
@@ -192,6 +213,7 @@ void RadioStreamReceiver::AddClient(httpd_req_t* req) {
         
         // 禁用语音处理（麦克风输入 + 唤醒词检测），减少CPU负载
         ESP_LOGI(TAG, "Disabling voice processing during radio streaming");
+        audio_service_.ClearDecodeQueue();
         audio_service_.EnableVoiceProcessing(false);
         audio_service_.EnableWakeWordDetection(false);
         
@@ -218,15 +240,14 @@ void RadioStreamReceiver::RemoveClient(httpd_req_t* req) {
         ESP_LOGI(TAG, "Client disconnected: fd=%d (total: %zu, free_heap=%lu)", 
                  sock_fd, clients_.size(), esp_get_free_heap_size());
         
-        // 如果没有其他client，重新启用语音处理和唤醒词检测
+        // 如果没有其他client，延迟重新启用语音处理
+        // 避免切换电台时的窗口期（旧连接断开→新连接建立之间麦克风误收音）
         if (clients_.empty()) {
-            ESP_LOGI(TAG, "Re-enabling voice processing after radio streaming");
-            audio_service_.EnableVoiceProcessing(true);
-            audio_service_.EnableWakeWordDetection(true);
-            
-            // 通知状态变化：停止播放
-            if (state_callback_) {
-                state_callback_(false);
+            ESP_LOGI(TAG, "Scheduling delayed voice re-enable (3s)");
+            audio_service_.ClearDecodeQueue();
+            if (voice_reenable_timer_ != nullptr) {
+                esp_timer_stop(voice_reenable_timer_);
+                esp_timer_start_once(voice_reenable_timer_, 3000000);  // 3秒
             }
         }
     }
@@ -248,13 +269,32 @@ void RadioStreamReceiver::DisconnectAllClients() {
     // 清空客户端列表
     clients_.clear();
     
+    // 取消延迟重新启用定时器（显式中断不需要延迟）
+    if (voice_reenable_timer_ != nullptr) {
+        esp_timer_stop(voice_reenable_timer_);
+    }
+    
     // 重新启用语音处理和唤醒词检测
     ESP_LOGI(TAG, "Re-enabling voice processing after radio interrupt");
+    audio_service_.ClearDecodeQueue();
     audio_service_.EnableVoiceProcessing(true);
     audio_service_.EnableWakeWordDetection(true);
     
     // 通知状态变化：停止播放
     if (state_callback_) {
         state_callback_(false);
+    }
+}
+
+void RadioStreamReceiver::VoiceReenableCallback(void* arg) {
+    auto* self = static_cast<RadioStreamReceiver*>(arg);
+    // 只有在没有客户端连接时才重新启用
+    if (self->clients_.empty()) {
+        ESP_LOGI(TAG, "Delayed voice re-enable triggered (no radio clients)");
+        self->audio_service_.EnableVoiceProcessing(true);
+        self->audio_service_.EnableWakeWordDetection(true);
+        if (self->state_callback_) {
+            self->state_callback_(false);
+        }
     }
 }
