@@ -1,0 +1,167 @@
+# StackChan 回归测试用例
+
+只覆盖**我们改动带来的风险**（StackChan 定制功能与几条硬约束），不重复上游自带特性的通用测试。
+
+## 0. 怎么用
+
+- **P0 每次改动必跑**（约 10 分钟，全部机器可判定，由执行改动的一方跑完并报出结果与日志原文）。
+- **P1 按第 4 节的映射表选跑**：碰到哪个模块就跑哪一组。改到 `main/application.cc`、`main/audio/engines/afe_audio_engine.cc`、`main/boards/common/*` 这类公共文件，按表里"额外带上"的要求加跑。
+- **merge 上游之后：P0 + 全部 P1 一条不落。** 上游一次 200+ commit 的合并一定会撞到音频链路和 CoreS3 板卡文件。
+- **一条用例只有拿到证据才算 PASS。** 证据就是下面指定的那行日志 / 那个返回值；证据缺失即 FAIL，不允许"看起来没问题"。
+- 人工项（需要耳朵和手的）在 P1，标了 `[人]`；标 `[机]` 的能被命令直接判定。
+
+### 更新这份清单的规则
+
+1. **新需求 → 先加用例再加代码**：在第 5 节登记需求（一句话 + 引入它的 commit），并至少写一条能判定它完成的用例；能做成机器判定的必须进 P0。
+2. **用例只在验收标准变化时改**，实现细节变了不动用例。
+3. **删用例要留痕**：把该行标注"已废弃 + 原因"，不要直接抹掉，否则下次 merge 上游时没人知道这条约束曾经存在。
+4. **回归中暴露的新失效模式**（比如这次 `HTTPD_WS_SUPPORT` 丢失）当场补一条用例，写清"当初是怎么坏的"。
+
+## 1. 前置条件
+
+- 设备：M5Stack CoreS3 装在 StackChan K151 底座上，**机身电源开关拨到 ON**，USB 连着这台 Mac。舵机不转九成是没上电，不是代码问题。
+- 编译环境：见 `BUILD.md`。**注意**这台机器上 `source export.sh` 在非交互 shell 里不生效，用下面这套显式变量：
+
+  ```sh
+  export IDF_PATH=/Users/dajun/esp/esp-idf-v6.0.3
+  export IDF_PYTHON_ENV_PATH=/Users/dajun/.espressif/python_env/idf6.0_py3.14_env
+  export PATH="$IDF_PYTHON_ENV_PATH/bin:$IDF_PATH/tools:$PATH"
+  export ESP_IDF_VERSION=6.0.3
+  eval "$($IDF_PYTHON_ENV_PATH/bin/python $IDF_PATH/tools/idf_tools.py export)"
+  ```
+
+- 抓串口（复位 + 采 N 秒，一条命令搞定，**不要**同时再开 `idf.py monitor` 或 `cat`，会让 esptool 的校验和抓日志一起乱）：
+
+  ```sh
+  PORT=/dev/cu.usbmodem14101 SECONDS=75 $IDF_PYTHON_ENV_PATH/bin/python3 - <<'PY'
+  import serial, time, os
+  port, secs = os.environ["PORT"], int(os.environ["SECONDS"])
+  s = serial.Serial(port, 115200, timeout=0.5); time.sleep(0.3); s.reset_input_buffer()
+  s.setDTR(False); s.setRTS(True); time.sleep(0.15); s.setRTS(False)   # hard reset
+  with open("/tmp/regress.log", "wb") as f:
+      t = time.time()
+      while time.time() - t < secs:
+          d = s.read(8192)
+          if d:
+              f.write(d); f.flush()
+  s.close()
+  PY
+  ```
+
+  后文所有"日志里必须有/必须没有"都是指 `/tmp/regress.log`。
+
+## 2. P0 —— 每次改动必跑
+
+| # | 检查 | 怎么跑 | PASS 判据 |
+|---|---|---|---|
+| P0-1 | 干净配置能编译 | `python3 scripts/build.py m5stack/core-s3` | 退出码 0，且 `build/xiaozhi.bin` 比之前新；把 `shasum -a 256 build/xiaozhi.bin` 记进报告 |
+| P0-2 | 5 个分区都刷进去 | `$IDF_PYTHON_ENV_PATH/bin/python3 $IDF_PATH/tools/idf.py -p /dev/cu.usbmodem14101 flash` | `0x0 / 0x8000 / 0xd000 / 0x800000 / 0x20000` 五次都是 `Hash of data verified` |
+| P0-3 | 开机不崩、不喂狗 | 抓 75 秒串口 | **不得**出现 `Guru Meditation`、`abort()`、`task_wdt`、`Ringbuffer of AFE(FEED) is full`、`Rebooting` |
+| P0-4 | 舵机总线可用 | 同上 | `Servo: SCS bus init OK on UART1 GPIO6/7 @1Mbps`；`Probe id=1 ... fw=` 与 `Probe id=2 ... fw=` 各一条；`Torque enable id=1 ack=1`、`id=2 ack=1` |
+| P0-5 | idle scan 真在动 | 同上 | 至少 3 条 `Servo: MoveTo yaw=... wr=(1,1)`，相邻间隔约 4 s；`wr=(0,0)` 说明总线没写进去 |
+| P0-6 | 舵机供电链路 | 同上 | `PY32 found! version=`、`Servo power enabled (VM_EN), verified by read-back`，且周期性健康行 `PY32 (0x6F): OK \| Servo bus: OK` |
+| P0-7 | 音频参数没被改回去 | 同上 | `CoreS3AudioCodec: Input sample rate: 24000, Output sample rate: 24000`；`AFE: Input PCM Config: total 1 channels(1 microphone, 0 playback)` —— `0 playback` 就是没有回采通道，动了它等于把 AEC 又打开 |
+| P0-8 | NS-Net2 仍然关闭 | `grep -n "ns_init" main/audio/engines/afe_audio_engine.cc` | `afe_config->ns_init = false;`。这一项**没有日志可看**，只能读代码；它一旦被改回 true，识别率会直接崩掉（见 `docs/stackchan.md` 已知限制） |
+| P0-9 | 唤醒词模型装载 | 抓串口 | `AfeAudioEngine: Model 0: wn9_nihaoxiaozhi_tts` 与 `MC Quantized wakenet9:` |
+| P0-10 | 电台服务端在（守着 `CONFIG_HTTPD_WS_SUPPORT`） | 先拿 IP（日志里 `sta ip:`），再 `nc -z -G 3 <ip> 8888` + 下面的握手脚本 | 日志有 `RadioReceiver: WebSocket server started on port 8888`；握手返回 `HTTP/1.1 101 Switching Protocols` |
+| P0-11 | MCP 工具齐全 | 抓串口 | `MCP: Add tool: self.robot.head_action`、`self.robot.set_head_pose`、`self.camera.take_photo` 三条都在 |
+| P0-12 | 人脸追踪确实被删掉了 | 抓串口 | **不得**出现任何 FaceTracker / 追踪相关日志；代码里 `grep -rn "FaceTracker" main/` 应为空 |
+| P0-13 | 联网与版本通道正常 | 抓串口 | `sta ip: 192.168.x.x`、`Ota: Current version:`、`Application: Activation done` |
+| P0-14 | 内存没有恶化 | 抓串口 | `SystemInfo: free sram:` 稳态 ≥ 60000，`minimal sram:` ≥ 25000（基线：free 75675 / min 33468） |
+
+电台握手探针（P0-10 用）：
+
+```sh
+IP=<设备IP> python3 - <<'PY'
+import socket, base64, os
+key = base64.b64encode(os.urandom(16)).decode()
+req = (f"GET /audio HTTP/1.1\r\nHost: {os.environ['IP']}\r\nUpgrade: websocket\r\n"
+       f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+s = socket.create_connection((os.environ["IP"], 8888), timeout=6)
+s.sendall(req.encode()); print(s.recv(1024).split(b"\r\n\r\n")[0].decode(errors="replace")); s.close()
+PY
+```
+
+> 连上之后设备会进电台模式（`Disabling voice processing during radio streaming`），探针结束要确认它自己退回去，别让后面的语音用例在电台状态下测。
+
+## 3. P1 —— 按改动区域选跑
+
+### A 组：音频上行（改 `main/audio/**`、`cores3_audio_codec.cc`、采样率/增益配置时）
+
+| # | 用例 | 操作 | PASS |
+|---|---|---|---|
+| A1 `[人]` | 待机唤醒 | 安静房间离设备 1 m 说"你好小智" | 1～2 秒内进入对话状态（屏幕与 `Application` 状态变化），连续 5 次至少成功 4 次 |
+| A2 `[人]` | 对话识别率 | 唤醒后问三个日常问题 | 云端转写与你的话基本一致，没有把后半句吃掉（AEC 误消除的老症状，见 `fd59853`） |
+| A3 `[机]` | 播放时不会被自己打断 | 让它说一段长回答，期间不要碰设备 | 日志无 `Ringbuffer ... full`、无 `task_wdt`，回答不被截断 |
+| A4 `[人]` | 聆听中可被唤醒词打断 | 对话进行中再说一次"你好小智" | 当前回答被打断、重新进入唤醒。这条是 `CONFIG_WAKE_WORD_DETECTION_IN_LISTENING=y` 的行为验证 |
+
+### S 组：头部动作（改 `m5stack_core_s3.cc` 舵机部分、SCS/SCSCL、VM_EN 时）
+
+| # | 用例 | 操作 | PASS |
+|---|---|---|---|
+| S1 `[机]` | 显式指令成串执行 | 对它说"摇头三下试试" | 日志连续三条 `Servo: Shake start (base=...)`，每条 `wr=(1,1)`，中间没有 `Bus stopped answering` |
+| S2 `[人]` | 姿势保持 | 说"向左看"，然后 30 秒内让它输出 happy/sad 情绪（例如问它一句会开心的话） | 头**停在** `yaw=-25`（日志 `Servo: MoveTo yaw=-25 ...`），期间不出现情绪自动点头；出现 `Emotion gesture for 'happy' skipped: pose held` 即正解 |
+| S3 `[机]` | 保持到期恢复扫描 | 上条之后等 30 秒以上 | 日志 `Servo: Pose hold expired, resuming idle scan`，随后回到 ~4 s 一条的 `MoveTo` |
+| S4 `[机]` | 总线掉线自愈 | 播放电台期间观察（电压被拉低时最容易掉） | 允许出现 `Servo: Bus dead: re-asserting VM_EN (attempt n/20)`，但必须在 20 次内出现 `Servo: Servo bus recovered`，不能停在 `Bus stopped answering` |
+| S5 `[人]` | 动作不突兀 | 观察 idle scan 转头 | 平滑到位、不抖、不持续啸叫（啸叫=供电不足或力矩反复抢，见 `6ffbd52`） |
+
+### T 组：触摸与中断（改触摸、avatar、`SendUserText` 路径时）
+
+| # | 用例 | 操作 | PASS |
+|---|---|---|---|
+| T1 `[机]` | 三区电容触摸初始化 | 抓开机日志 | `SI12T 3-zone touch initialized` |
+| T2 `[人]` | 摸头有反馈并上报云端 | 摸头顶 | 日志 `SI12T touch -> ...`（内容形如"（主人摸了摸小智的头）"），角色随后做出对应反应，表情变爱心 |
+| T3 `[机]` | 电台播放中被触摸打断 | 播电台 → 摸头 | 日志 `Radio playing interrupted by SI12T touch`，声音立刻停 |
+
+### R 组：电台（改 `radio_stream_receiver.cc`、`BinaryProtocol2`、Pi 侧推流时）
+
+| # | 用例 | 操作 | PASS |
+|---|---|---|---|
+| R1 `[机]` | 首帧解码入队 | Pi 推一首歌，抓设备日志 | `RadioReceiver: WebSocket handshake done` → `Client connected` → `Frame #n: timestamp=... payload=... bytes`，且 `Opus frame DROPPED` 不出现（出现=队列满/CPU 过载） |
+| R2 `[人]` | 真的出声 | 同上 | 喇叭有清晰音频，无连续爆音/卡顿；断 WS 后立刻停 |
+| R3 `[机]` | 电台期间不抢麦克风 | 观察 R1 之后的日志 | `Disabling voice processing during radio streaming`，且**没有** AFE feed 溢出 |
+| R4 `[人]` | 切台不混音 | 从 A 台切到 B 台 | 旧流残帧不会叠进新台（`514b90c` 修的这个问题），过渡干净 |
+
+### C 组：摄像头（改 `esp_video.cc`、相机 Kconfig、config.json 的 `build_options` 时）
+
+| # | 用例 | 操作 | PASS |
+|---|---|---|---|
+| C1 `[机]` | 相机初始化 | 抓开机日志 | `gc0308: Detected Camera sensor PID=`、`EspVideo: Camera init success`、健康行 `Camera: OK` |
+| C2 `[人]` | 拍照可用且方向正确 | 让它拍一张照并发给 Pi/云端 | 出图、不上下颠倒、不左右镜像（`CONFIG_XIAOZHI_CAMERA_MIRROR_CONFIGURED` 一变，这条就可能翻车） |
+
+## 4. 改了什么 → 跑哪些
+
+| 改动位置 | 必跑 | 额外带上 |
+|---|---|---|
+| `main/boards/m5stack/core-s3/m5stack_core_s3.cc` | P0 全部 | S 组 + T 组 |
+| `main/boards/m5stack/core-s3/config.h`、`config.json` | P0 全部 | A1 A4、C2（引脚/采样率/相机镜像都在这里） |
+| `main/audio/**`、`cores3_audio_codec.cc` | P0 全部 | A 组 + R 组 |
+| `main/audio/radio_stream_receiver.cc` | P0 全部 | R 组 + S4（电台会拉低舵机电压） |
+| `main/protocols/**`、`main/application.*` | P0 全部 | A 组 + T2 |
+| `main/boards/common/esp_video.cc`、相机相关 Kconfig | P0 全部 | C 组 |
+| `sdkconfig.defaults*`、`partitions/**` | P0 全部（P0-1 必须**删掉 `sdkconfig` 重跑**） | A 组 + R 组 |
+| merge `upstream/main` | P0 全部 | **P1 全部** |
+
+## 5. 需求 ↔ 用例追溯
+
+| 需求 | 引入 commit | 覆盖用例 |
+|---|---|---|
+| 待机状态能被"你好小智"唤醒（AEC 不再吃掉麦克风） | `fd5985` | P0-7、A1、A2 |
+| 移除人脸追踪，但保留拍照 | `fd5985` | P0-12、C1、C2 |
+| 上行音频 mono + 36 dB 增益 | `84652c` | A2 |
+| 电台：Pi 推 Opus，设备只解码 | `6674c6`、`ba14fb` | P0-10、R1、R2 |
+| 电台播放可被触摸中断 + socket 清理 | `0f6097`、`6b2f66` | T3、R2 |
+| 切台不混入旧流残帧 | `514b90` | R4 |
+| 头部 MCP 工具（点头/摇头/五个姿势） | `c92d89` | P0-11、S1、S2 |
+| NS-Net2 必须保持关闭（撑爆 `audio_input`） | `837aa7`（回退 `d772ca`） | P0-3、P0-8、A3 |
+| 舵机命令走常驻 worker，串行 + 掉线自愈 | `87a821` | P0-4、P0-5、P0-6、S1、S4 |
+| 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
+| 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
+
+## 6. 已知的"看起来坏了但其实不是"
+
+- 开机 `W (2194) i2s_common: the rx channel on I2S0 is switched from master to slave for full-duplex mode` —— 正常，ES7210 全双工配置就是这个行为。
+- 一段时间不操作后 `PowerSaveTimer: Enabling power save mode`、亮度降到 10，随后 idle scan 的 `MoveTo` 停止 —— 正常，省电把扫描挂了；唤醒后应恢复。
+- `INA226[sample]` 一堆 W 级日志是诊断打印，不是错误。
+- P0-2 只刷 app（`--app-offset` 或单独 `0x20000`）时，其他分区是旧的；改了资源或分区表却不整片刷，会看到与代码不符的怪现象。
+- `could not open port /dev/cu.usbmodem14101` / `/dev/cu.usb*` 整个消失：CoreS3 走的是原生 USB-CDC，机身断电、拔线或一次复位失败都会让它从系统里消失，不是固件崩溃。先看机身开关和线，再重跑；不要为了"让它出现"去刷 `merged-binary.bin`（那会连 NVS 一起抹掉，得重新配网）。

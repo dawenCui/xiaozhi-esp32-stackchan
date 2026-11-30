@@ -7,7 +7,7 @@
 > python3 scripts/build.py m5stack/core-s3     # 配置 + 编译
 > idf.py -p /dev/cu.usbmodem14101 flash        # 5 个分区一次刷完
 > ```
-> 环境与可复现性说明见 [BUILD.md](BUILD.md)，功能与硬件前提见 [docs/stackchan.md](docs/stackchan.md)，与上游的合并关系见 [UPSTREAM.md](UPSTREAM.md)。
+> 环境与可复现性说明见 [BUILD.md](BUILD.md)，功能与硬件前提见 [docs/stackchan.md](docs/stackchan.md)，与上游的合并关系见 [UPSTREAM.md](UPSTREAM.md)，改动后必须跑的回归项见 [docs/stackchan-tests.md](docs/stackchan-tests.md)。
 
 (English | [中文](README_zh.md) | [日本語](README_ja.md))
 

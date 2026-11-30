@@ -13,6 +13,18 @@ source ~/esp/esp-idf-v6.0.3/export.sh
 idf.py --version   # 应显示 6.0.3 或更新
 ```
 
+在脚本 / 非交互 shell 里 `source export.sh` 可能只打印成功却什么都不导出，而且它会按当前 `python3` 去找 venv（机器上是 3.15，就会去找不存在的 `idf6.0_py3.15_env`）。这种情况下显式设变量：
+
+```sh
+export IDF_PATH=~/esp/esp-idf-v6.0.3
+export IDF_PYTHON_ENV_PATH=~/.espressif/python_env/idf6.0_py3.14_env
+export PATH="$IDF_PYTHON_ENV_PATH/bin:$IDF_PATH/tools:$PATH"
+export ESP_IDF_VERSION=6.0.3
+eval "$($IDF_PYTHON_ENV_PATH/bin/python $IDF_PATH/tools/idf_tools.py export)"
+```
+
+`ESP_IDF_VERSION` 不设的话 `idf.py` 会在 `idf_component_manager` 里抛 `TypeError`。另外 `build.py` 用 `.../bin/python3` 配置的缓存，直接跑 `idf.py` 会抱怨解释器不一致 —— 用 `$IDF_PYTHON_ENV_PATH/bin/python3 $IDF_PATH/tools/idf.py …` 调即可。
+
 ## 构建（唯一正确入口）
 
 板卡/变体名要用 `manufacturer/type` 形式，不是 `config.json` 里的 `type` 字段：
@@ -50,6 +62,8 @@ python3 scripts/build.py m5stack/core-s3        # 配置 + 编译
 idf.py -p /dev/cu.usbmodem14101 flash    # 含 0x800000 资源分区，见 docs/stackchan.md
 idf.py -p /dev/cu.usbmodem14101 monitor
 ```
+
+改完代码要回归哪些项，见 [docs/stackchan-tests.md](docs/stackchan-tests.md)（P0 每次必跑，P1 按改动区域选）。
 
 本仓库**不提交任何编译产物**（`.gitignore` 里 `*.bin`、`build/`、`releases/` 都被忽略），所以拿到源码就要自己编译。
 

@@ -81,6 +81,12 @@ The build script changes local `sdkconfig` and build state. Do not assume the bu
 - UI/assets changes: verify applicable no-display/OLED/LVGL paths and partition size.
 - Always report what was tested and what still needs physical hardware. A successful build is not hardware validation.
 
+### StackChan 定制回归（本 fork 追加）
+
+- 任何改动之后必须跑 `docs/stackchan-tests.md` 的 **P0 全部条目**，并按该文件第 4 节的映射表补跑受影响的 P1 组；merge 上游之后 P0 + P1 全跑。
+- 一条用例只有贴出证据（日志原文 / 命令返回值）才算通过。报告里要区分"机器已判定"和"还需要人配合"的部分，后者必须显式列出。
+- 新需求先在该文件第 5 节登记（一句话 + 引入它的 commit），并写出至少一条能判定它的用例，然后再动代码；回归里发现的新失效模式当场补一条。
+
 ## Authoritative Documentation
 
 - Overview and SDK policy: `README.md`
@@ -89,5 +95,9 @@ The build script changes local `sdkconfig` and build state. Do not assume the bu
 - Code style: `docs/code_style.md`
 - Protocols: `docs/websocket.md`, `docs/mqtt-udp.md`, `docs/mcp-protocol.md`
 - CI matrix: `.github/workflows/build.yml`
+- StackChan build entry / reproducibility: `BUILD.md`
+- StackChan features and hardware: `docs/stackchan.md`
+- StackChan regression suite: `docs/stackchan-tests.md`
+- Upstream relationship and merge policy: `UPSTREAM.md`
 
 Keep detailed or fast-changing information in those files, not here. Add a nested `AGENTS.md` only when a subsystem needs specialized instructions.

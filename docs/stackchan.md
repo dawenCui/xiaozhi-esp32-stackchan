@@ -2,7 +2,7 @@
 
 本仓库是 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 的 fork，目标是让 **M5Stack StackChan**（CoreS3 主机 + K151 舵机底座）跑通语音助手 + 头部动作 + 触摸中断 + 电台播放。
 
-上游文档（板卡开发、协议、音频设计）仍然有效，见 `README.md` 与 `docs/`。本文件只讲 StackChan 相关的差异。
+上游文档（板卡开发、协议、音频设计）仍然有效，见 `README.md` 与 `docs/`。本文件只讲 StackChan 相关的差异。改完必须回归的项在 `docs/stackchan-tests.md`。
 
 ## 编译与烧录
 
