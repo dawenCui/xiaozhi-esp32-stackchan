@@ -4,14 +4,14 @@
 |---|---|
 | 上游仓库 | https://github.com/78/xiaozhi-esp32.git （remote 名 `upstream`） |
 | 分叉基点 | 上游 `0d576d3`（2026-10-02，`feat(lilygo): add T-Circle-S3 V1.1 board (#2286)`，v2.5.1 之后） |
-| 我们的提交 | **17 个**，`7923751`（2026-10-05 移植 StackChan 定制功能）→ `483f8fb`（2026-11-30 仓库文档），线性叠在基点上，中间**没有**夹上游提交 |
+| 我们的提交 | 基点之后全部在 `main` 上，线性叠加、中间**没有**夹上游提交。起点 `7923751`（2026-10-05 移植 StackChan 定制功能）。当前数量：`git rev-list --count upstream-main..main` |
 | 落后量 | 截至 2026-11-30，`upstream/main` 比我们的基点多 **214 个提交**，并已发布 `v2.5.2`、`v2.6.0` |
 
 ## 分支布局
 
 | 分支 | 指向 | 用途 |
 |---|---|---|
-| `main` | 我们的 17 个提交 | 默认分支，日常开发 |
+| `main` | 我们的全部提交 | 默认分支，日常开发 |
 | `upstream-main` | 跟踪 `upstream/main` | 看上游进展、merge 前的对照 |
 | `port-stackchan` | `0e4e16b` | 早期并行线（保留 NS-Net 的那条），仅作归档 |
 | `save/detached-6b2f66e` | `6b2f66e` | 从游离 HEAD 抢救出来的存档 |
