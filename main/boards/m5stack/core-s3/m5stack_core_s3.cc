@@ -16,6 +16,7 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_ili9341.h>
 #include <esp_timer.h>
+#include <esp_rom_sys.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,7 +70,10 @@ public:
             return false;
         }
         ESP_LOGI("Servo", "SCS bus init OK on UART1 GPIO6/7 @1Mbps");
+        ProbeServos();
         MoveTo(0, 30, 1500);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        ESP_LOGI("Servo", "PostMove pos1=%d pos2=%d", bus_.ReadPos(1), bus_.ReadPos(2));
 
         esp_timer_create_args_t args = {};
         args.callback = &StackChanServo::IdleScanCb;
@@ -92,8 +96,10 @@ public:
         current_pitch_ = pitch_deg;
         int yaw_pos = 460 + yaw_deg * 16 / 5;
         int pitch_pos = 620 + pitch_deg * 16 / 5;
-        bus_.WritePos(1, yaw_pos, time_ms, 0);
-        bus_.WritePos(2, pitch_pos, time_ms, 0);
+        int r1 = bus_.WritePos(1, yaw_pos, time_ms, 0);
+        int r2 = bus_.WritePos(2, pitch_pos, time_ms, 0);
+        ESP_LOGI("Servo", "MoveTo yaw=%d pitch=%d t=%d raw=(%d,%d) wr=(%d,%d)",
+                 yaw_deg, pitch_deg, time_ms, yaw_pos, pitch_pos, r1, r2);
     }
 
     void PauseScan() {
@@ -115,12 +121,74 @@ public:
     void Nod();
     void Shake();
     void Tilt();
+    void HoldPose(int yaw_deg, int pitch_deg);
 
     bool IsAnimating() const { return anim_running_; }
     int CurrentYaw() const { return current_yaw_; }
     int CurrentPitch() const { return current_pitch_; }
 
 private:
+    bool ProbeAt(int baud) {
+        bool any = false;
+        for (u8 id = 1; id <= 2; id++) {
+            int ping = bus_.Ping(id);
+            uint8_t tq = 0xFF, volt = 0, temp = 0, ver[2] = {0, 0};
+            int nt = bus_.Read(id, SCSCL_TORQUE_ENABLE, &tq, 1);
+            int nv = bus_.Read(id, SCSCL_PRESENT_VOLTAGE, &volt, 1);
+            int nm = bus_.Read(id, SCSCL_PRESENT_TEMPERATURE, &temp, 1);
+            int nf = bus_.Read(id, SCSCL_VERSION_L, ver, 2);
+            ESP_LOGI("Servo",
+                     "Probe@%d id=%u ping=%d fw=%d(n=%d) torque=%d(n=%d) volt=%.1fV(n=%d) temp=%dC(n=%d)",
+                     baud, id, ping, (ver[1] << 8) | ver[0], nf, tq, nt, volt / 10.0f, nv, temp, nm);
+            if (ping > 0) any = true;
+        }
+        return any;
+    }
+
+    void ProbeServos() {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        ESP_LOGI("Servo", "UART idle levels: GPIO6(TX)=%d GPIO7(RX)=%d",
+                 gpio_get_level(GPIO_NUM_6), gpio_get_level(GPIO_NUM_7));
+        // Confirm the TX pad actually drives the line: stream 0x55 and sample the pad input.
+        gpio_input_enable(GPIO_NUM_6);
+        uint8_t pattern[64];
+        memset(pattern, 0x55, sizeof(pattern));
+        uart_write_bytes(UART_NUM_1, pattern, sizeof(pattern));
+        int hi = 0, lo = 0;
+        for (int i = 0; i < 200; i++) {
+            if (gpio_get_level(GPIO_NUM_6)) hi++; else lo++;
+            esp_rom_delay_us(4);
+        }
+        uart_wait_tx_done(UART_NUM_1, pdMS_TO_TICKS(50));
+        ESP_LOGI("Servo", "TX pad activity while streaming: hi=%d lo=%d", hi, lo);
+        bool any = ProbeAt(1000000);
+        const int bauds[] = {500000, 250000, 115200, 57600};
+        for (int baud : bauds) {
+            if (any) break;
+            bus_.end();
+            if (!bus_.begin(UART_NUM_1, baud, 6, 7)) continue;
+            vTaskDelay(pdMS_TO_TICKS(100));
+            any = ProbeAt(baud);
+        }
+        if (!any) {
+            bus_.end();
+            if (bus_.begin(UART_NUM_1, 1000000, 7, 6)) {
+                vTaskDelay(pdMS_TO_TICKS(100));
+                ESP_LOGW("Servo", "Retrying with swapped pins TX=7 RX=6");
+                any = ProbeAt(1000000);
+            }
+        }
+        if (!any) {
+            bus_.end();
+            bus_.begin(UART_NUM_1, 1000000, 6, 7);
+            ESP_LOGW("Servo", "No servo responded at any baud rate");
+        }
+        for (u8 id = 1; id <= 2; id++) {
+            int r = bus_.EnableTorque(id, 1);
+            ESP_LOGI("Servo", "Torque enable id=%u ack=%d", id, r);
+        }
+    }
+
     static void IdleScanCb(void* arg) {
         auto* self = static_cast<StackChanServo*>(arg);
         int yaw = (rand() % 51) - 25;
@@ -128,8 +196,15 @@ private:
         self->MoveTo(yaw, pitch, 1500);
     }
 
+    static void PoseResumeCb(void* arg) {
+        auto* self = static_cast<StackChanServo*>(arg);
+        ESP_LOGI("Servo", "Pose hold expired, resuming idle scan");
+        self->ResumeScan();
+    }
+
     SCSCL bus_;
     esp_timer_handle_t idle_timer_ = nullptr;
+    esp_timer_handle_t pose_resume_timer_ = nullptr;
     bool scan_running_ = false;
     volatile bool anim_running_ = false;
     int current_yaw_ = 0;
@@ -144,7 +219,10 @@ struct ServoAnimCtx {
 };
 
 void StackChanServo::Nod() {
-    if (anim_running_) return;
+    if (anim_running_) {
+        ESP_LOGW("Servo", "Nod ignored: animation already running");
+        return;
+    }
     anim_running_ = true;
     PauseScan();
     auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
@@ -168,7 +246,10 @@ void StackChanServo::Nod() {
 }
 
 void StackChanServo::Shake() {
-    if (anim_running_) return;
+    if (anim_running_) {
+        ESP_LOGW("Servo", "Shake ignored: animation already running");
+        return;
+    }
     anim_running_ = true;
     PauseScan();
     auto* ctx = new ServoAnimCtx{this, CurrentYaw(), CurrentPitch()};
@@ -211,6 +292,69 @@ void StackChanServo::Tilt() {
     }, "tilt", 2048, ctx, 2, nullptr, 1);
 }
 
+void StackChanServo::HoldPose(int yaw_deg, int pitch_deg) {
+    if (anim_running_) {
+        ESP_LOGW("Servo", "HoldPose ignored: animation already running");
+        return;
+    }
+    PauseScan();
+    MoveTo(yaw_deg, pitch_deg, 600);
+    if (pose_resume_timer_ == nullptr) {
+        esp_timer_create_args_t args = {};
+        args.callback = &StackChanServo::PoseResumeCb;
+        args.arg = this;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "servo_pose_hold";
+        esp_timer_create(&args, &pose_resume_timer_);
+    }
+    esp_timer_stop(pose_resume_timer_);
+    esp_timer_start_once(pose_resume_timer_, 30000000);
+}
+
+// Body (K151) power monitor. Official StackChan-BSP treats INA226 @0x41 as the
+// body battery gauge (0.01 ohm shunt, 8.19 A max => current_lsb 250 uA, CAL 2048).
+static void DiagnoseIna226(i2c_master_bus_handle_t i2c_bus, const char* when) {
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = 0x41,
+        .scl_speed_hz = 100000,
+        .scl_wait_us = 0,
+        .flags = { .disable_ack_check = 0 },
+    };
+    i2c_master_dev_handle_t dev = nullptr;
+    if (i2c_master_bus_add_device(i2c_bus, &dev_cfg, &dev) != ESP_OK) {
+        ESP_LOGW(TAG, "INA226[%s]: add device failed", when);
+        return;
+    }
+    auto rd16 = [dev](uint8_t reg, uint16_t* out) {
+        uint8_t b[2] = {0, 0};
+        esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, b, 2, 200);
+        *out = (uint16_t)((b[0] << 8) | b[1]);
+        return err == ESP_OK;
+    };
+    auto wr16 = [dev](uint8_t reg, uint16_t value) {
+        uint8_t b[3] = {reg, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF)};
+        return i2c_master_transmit(dev, b, 3, 200) == ESP_OK;
+    };
+    uint16_t manuf = 0, die = 0, cfg = 0, bus_raw = 0, shunt_raw = 0, cur_raw = 0, cal = 0;
+    bool ok_m = rd16(0xFE, &manuf);
+    bool ok_d = rd16(0xFF, &die);
+    bool ok_c = rd16(0x00, &cfg);
+    bool ok_b = rd16(0x02, &bus_raw);
+    bool ok_s = rd16(0x01, &shunt_raw);
+    bool ok_w = wr16(0x05, 2048);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    bool ok_i = rd16(0x04, &cur_raw);
+    bool ok_cl = rd16(0x05, &cal);
+    ESP_LOGW(TAG, "INA226[%s] mid=%s0x%04X did=%s0x%04X cfg=%s0x%04X",
+             when, ok_m ? "" : "?", manuf, ok_d ? "" : "?", die, ok_c ? "" : "?", cfg);
+    ESP_LOGW(TAG, "INA226[%s] VBUS=%s%.3fV VSHUNT=%s%.3fmV CAL(w=%d,r=%u) I=%s%.3fA",
+             when, ok_b ? "" : "?", (int16_t)bus_raw * 0.00125f,
+             ok_s ? "" : "?", (int16_t)shunt_raw * 0.0025f,
+             ok_w, cal, ok_i ? "" : "?", (int16_t)cur_raw * 0.00025f);
+    i2c_master_bus_rm_device(dev);
+}
+
 static bool EnableServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus) {
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -226,6 +370,25 @@ static bool EnableServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus) {
         return false;
     }
 
+    // Pin 0 = VM_EN. K151 factory sequence: direction=output, pull-down off,
+    // pull-up on, output high — each step verified by read-back.
+    auto bit = [dev](uint8_t reg, bool value) {
+        uint8_t old = 0;
+        if (i2c_master_transmit_receive(dev, &reg, 1, &old, 1, 200) != ESP_OK) {
+            ESP_LOGE(TAG, "PY32 reg 0x%02X read failed", reg);
+            return false;
+        }
+        const uint8_t desired = value ? (old | 0x01) : (old & 0xFE);
+        uint8_t bytes[2] = {reg, desired};
+        const esp_err_t werr = i2c_master_transmit(dev, bytes, 2, 200);
+        uint8_t actual = 0;
+        const esp_err_t rerr = i2c_master_transmit_receive(dev, &reg, 1, &actual, 1, 200);
+        const bool ok = werr == ESP_OK && rerr == ESP_OK && actual == desired;
+        ESP_LOGI(TAG, "PY32 reg 0x%02X pin0=%d old=0x%02X new=0x%02X read=0x%02X %s",
+                 reg, value, old, desired, actual, ok ? "OK" : "FAIL");
+        return ok;
+    };
+
     for (int i = 0; i < 10; i++) {
         vTaskDelay(pdMS_TO_TICKS(200));
         uint8_t reg = 0x02;
@@ -233,14 +396,18 @@ static bool EnableServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus) {
         err = i2c_master_transmit_receive(dev, &reg, 1, &ver, 1, 200);
         if (err == ESP_OK && ver != 0 && ver != 0xFF) {
             ESP_LOGI(TAG, "PY32 found! version=%d, enabling VM_EN", ver);
-            uint8_t buf[2];
-            reg = 0x03; i2c_master_transmit_receive(dev, &reg, 1, &buf[1], 1, 200);
-            buf[0] = 0x03; buf[1] |= 0x01; i2c_master_transmit(dev, buf, 2, 200);
-            reg = 0x09; i2c_master_transmit_receive(dev, &reg, 1, &buf[1], 1, 200);
-            buf[0] = 0x09; buf[1] |= 0x01; i2c_master_transmit(dev, buf, 2, 200);
-            reg = 0x05; i2c_master_transmit_receive(dev, &reg, 1, &buf[1], 1, 200);
-            buf[0] = 0x05; buf[1] |= 0x01; i2c_master_transmit(dev, buf, 2, 200);
-            ESP_LOGI(TAG, "Servo power enabled (VM_EN)");
+            if (!(bit(0x03, true) && bit(0x0b, false) && bit(0x09, true) && bit(0x05, true))) {
+                ESP_LOGE(TAG, "VM_EN sequence failed verification");
+                i2c_master_bus_rm_device(dev);
+                return false;
+            }
+            uint8_t in = 0xFF;
+            uint8_t in_reg = 0x07;
+            if (i2c_master_transmit_receive(dev, &in_reg, 1, &in, 1, 200) == ESP_OK) {
+                ESP_LOGI(TAG, "PY32 VM_EN pad input=0x%02X (pin0=%d)", in, in & 0x01);
+            }
+            ESP_LOGI(TAG, "Servo power enabled (VM_EN), verified by read-back");
+            i2c_master_bus_rm_device(dev);
             return true;
         }
         ESP_LOGD(TAG, "PY32 attempt %d: err=%s ver=0x%02X", i, esp_err_to_name(err), ver);
@@ -1614,6 +1781,45 @@ private:
             });
     }
 
+    void RegisterHeadMcpTools() {
+        auto& mcp = McpServer::GetInstance();
+        mcp.AddTool("self.robot.head_action",
+            "Control head gestures. action: nod=点头, shake=摇头. "
+            "Call this when the user asks 点点头 or 摇头. "
+            "Returns true when the gesture is started; the motion itself is not yet verified.",
+            PropertyList({Property("action", kPropertyTypeString)}),
+            [this](const PropertyList& p) -> ReturnValue {
+                auto a = p["action"].value<std::string>();
+                if (a == "nod") {
+                    servo_.Nod();
+                    ESP_LOGI(TAG, "MCP head nod");
+                    return true;
+                }
+                if (a == "shake") {
+                    servo_.Shake();
+                    ESP_LOGI(TAG, "MCP head shake");
+                    return true;
+                }
+                return false;
+            });
+        mcp.AddTool("self.robot.set_head_pose",
+            "Control head position. pose: center=回正, up=抬头, down=低头, "
+            "left=向左看, right=向右看. Left/right are the robot's own view. "
+            "Call this when the user asks to look in a direction. Pose is held for 30 seconds.",
+            PropertyList({Property("pose", kPropertyTypeString)}),
+            [this](const PropertyList& p) -> ReturnValue {
+                auto s = p["pose"].value<std::string>();
+                if (s == "center") servo_.HoldPose(0, 30);
+                else if (s == "up") servo_.HoldPose(0, 45);
+                else if (s == "down") servo_.HoldPose(0, 10);
+                else if (s == "left") servo_.HoldPose(-25, 30);
+                else if (s == "right") servo_.HoldPose(25, 30);
+                else return false;
+                ESP_LOGI(TAG, "MCP head pose: %s", s.c_str());
+                return true;
+            });
+    }
+
     void InitializePowerSaveTimer() {
         power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
         power_save_timer_->OnEnterSleepMode([this]() {
@@ -2053,6 +2259,18 @@ public:
             servo_ok_ = servo_.Begin();
             InitializePy32LedDevice();
             RegisterLedMcpTools();
+            if (servo_ok_) {
+                RegisterHeadMcpTools();
+            }
+            // Sample body power rail for ~10 s so idle-scan servo moves show up as current pulses.
+            xTaskCreate([](void* arg) {
+                auto bus = static_cast<i2c_master_bus_handle_t>(arg);
+                for (int i = 0; i < 20; i++) {
+                    DiagnoseIna226(bus, "sample");
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                }
+                vTaskDelete(nullptr);
+            }, "ina226", 4096, i2c_bus_, 2, nullptr);
         }
 
         InitializeSpi();
@@ -2079,6 +2297,18 @@ public:
                      self->servo_ok_ ? "OK" : "FAILED");
             ESP_LOGW(TAG, "Camera: %s",
                      self->camera_ ? "OK" : "STANDBY");
+            int lvl = 0;
+            bool chg = false, dis = false;
+            self->GetBatteryLevel(lvl, chg, dis);
+            ESP_LOGW(TAG, "Battery: %d%% charging=%d discharging=%d", lvl, chg, dis);
+            if (self->py32_dev_) {
+                uint8_t out = 0xFF;
+                uint8_t oreg = 0x05;
+                if (i2c_master_transmit_receive(self->py32_dev_, &oreg, 1, &out, 1, 200) == ESP_OK) {
+                    ESP_LOGW(TAG, "PY32 output reg 0x05=0x%02X (VM_EN pin0=%d)", out, out & 0x01);
+                }
+            }
+            DiagnoseIna226(self->i2c_bus_, "status");
             ESP_LOGW(TAG, "===================");
         };
         status_args.arg = this;

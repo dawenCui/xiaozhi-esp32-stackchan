@@ -116,10 +116,14 @@ int SCSerial::readSCS(unsigned char *nDat, int nLen)
 int SCSerial::writeSCS(unsigned char *nDat, int nLen)
 {
     if (uart_num >= UART_NUM_MAX || nDat == NULL) {
+        ESP_LOGW(TAG, "writeSCS invalid: uart_num=%d nDat=%p", (int)uart_num, nDat);
         return 0;
     }
 
     int len = uart_write_bytes(uart_num, (const char *)nDat, nLen);
+    if (len != nLen) {
+        ESP_LOGW(TAG, "uart_write_bytes want=%d got=%d", nLen, len);
+    }
     return len;
 }
 
