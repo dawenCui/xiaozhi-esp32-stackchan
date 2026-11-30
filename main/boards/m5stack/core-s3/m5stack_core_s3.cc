@@ -154,6 +154,7 @@ public:
         if (!servo_q_) return busy_;
         return busy_ || uxQueueMessagesWaiting(servo_q_) > 0;
     }
+    bool IsPoseHeld() const { return pose_hold_active_; }
     int CurrentYaw() const { return current_yaw_; }
     int CurrentPitch() const { return current_pitch_; }
 
@@ -1171,9 +1172,13 @@ public:
             if (servo_) servo_->PauseScan();
         }
         if (servo_ && emotion && !servo_->IsAnimating()) {
-            if (!strcmp(emotion, "happy") || !strcmp(emotion, "loving") ||
-                !strcmp(emotion, "laughing") || !strcmp(emotion, "confident") ||
-                !strcmp(emotion, "winking") || !strcmp(emotion, "delicious")) {
+            if (servo_->IsPoseHeld()) {
+                // A held pose was requested on purpose; an ambient gesture would pitch
+                // the head straight back off it.
+                ESP_LOGI(TAG, "Emotion gesture for '%s' skipped: pose held", emotion);
+            } else if (!strcmp(emotion, "happy") || !strcmp(emotion, "loving") ||
+                       !strcmp(emotion, "laughing") || !strcmp(emotion, "confident") ||
+                       !strcmp(emotion, "winking") || !strcmp(emotion, "delicious")) {
                 servo_->Nod();
             } else if (!strcmp(emotion, "sad") || !strcmp(emotion, "confused") ||
                        !strcmp(emotion, "angry") || !strcmp(emotion, "shocked")) {
