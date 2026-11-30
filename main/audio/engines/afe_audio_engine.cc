@@ -151,18 +151,18 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
-    // Enable NS-Net when the model is available. Radio playback does not need a
-    // special bypass: it disables wake word + voice processing, so kAfeActive is
-    // cleared and Feed() returns early — the whole AFE chain, NS included, is idle.
-    char* ns_model_name =
-        models_ == nullptr ? nullptr : esp_srmodel_filter(models_, ESP_NSNET_PREFIX, nullptr);
-    if (ns_model_name != nullptr) {
-        afe_config->ns_init = true;
-        afe_config->ns_model_name = ns_model_name;
-        afe_config->afe_ns_mode = AFE_NS_MODE_NET;
-    } else {
-        afe_config->ns_init = false;
-    }
+    // Keep NS disabled. NS-Net2 does NOT run in the `audio_afe` fetch task: esp-sr
+    // executes model_process() (nsnet2_quantized.c) synchronously inside
+    // afe_feed(), i.e. in `audio_input` (priority 8, pinned to CPU0). Measured on
+    // CoreS3 / IDF 6.0.3 with backtraces from a task-watchdog report:
+    //   AudioInputTask -> AfeAudioEngine::Feed -> afe_feed -> model_process(nsnet2)
+    //     -> dl_convq16_lstm_layer_s3 / dotproduct_int16_64
+    // One frame costs more than the 10 ms feed budget, so the AFE feed ring
+    // overflows ("Ringbuffer of AFE(FEED) is full" — lost mic frames, speech
+    // sounds garbled), IDLE0 starves and the task watchdog fires every 5 s.
+    // Re-enabling NS needs the cheap path (AFE_NS_MODE_WEBRTC), not NS-Net2.
+    afe_config->ns_init = false;
+    const bool ns_enabled = afe_config->ns_init;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
     afe_config->vad_mode = VAD_MODE_3;
     afe_config->vad_min_noise_ms = 400;
@@ -252,8 +252,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     const char* detector = wake_detector_ == WakeDetector::kWakeNet
                                ? "WakeNet"
                                : (wake_detector_ == WakeDetector::kMultiNet ? "MultiNet" : "none");
-    const char* ns_status = (ns_model_name != nullptr) ? "on (nsnet)" : "off";
-    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, NS: %s, feed: %d, fetch: %d", detector, ns_status,
+    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, NS: %s, feed: %d, fetch: %d", detector,
+             ns_enabled ? "on" : "off",
              afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
     ESP_LOGI(TAG, "After AFE create: free=%u min=%u largest=%u",
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
