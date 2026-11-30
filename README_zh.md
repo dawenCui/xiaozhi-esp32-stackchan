@@ -1,6 +1,64 @@
-# An MCP-based Chatbot
+# StackChan 语音助手固件
+
+**M5Stack StackChan** 机器人的固件：一台头部真的会动的 ESP32-S3 语音助手。本仓库是
+[xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 的可用 fork —— 上游的板卡支持和协议原样保留，
+StackChan 相关的东西集中在 `main/boards/m5stack/core-s3/` 和 `main/audio/` 下的两个文件里。
 
 （中文 | [English](README.md) | [日本語](README_ja.md)）
+
+## 机器人能做什么
+
+| 能力 | 怎么做的 |
+|---|---|
+| 语音助手 | 本地唤醒词，之后走 WebSocket 或 MQTT/UDP 做流式 ASR → LLM → TTS，回答来自你自己绑定的小智云端 agent |
+| 头部动作 | UART1 上两个 Feetech SCSCL 舵机（yaw `id1`、pitch `id2`），以大模型可直接调用的 MCP 工具暴露：`self.robot.head_action`（`nod` / `shake`）和 `self.robot.set_head_pose`（`center` / `up` / `down` / `left` / `right`，保持 30 秒） |
+| 被摸头 | 头顶 SI12T 三区块电容触摸会把一句场景描述发给模型，让它以角色身份回应；在电阻屏上按住拖动会触发爱心眼 + 腮红 + 歪头 |
+| 电台 | 设备起 `ws://<设备IP>:8888/audio`，树莓派上的配套脚本把任意音源**已经解码好的 raw Opus 帧**（BinaryProtocol2）推过来。**所有转码都在 Pi 上**，ESP32 只负责收到就播 |
+| 摄像头 | GC0308 拍照，走 `self.camera.take_photo`，"看看这个"是能用的 |
+| 表情与灯 | 头像是代码画的（不用贴图资源）；情绪同时驱动表情、12 颗 WS2812 灯和头部动作 |
+
+舵机命令由一个常驻 worker 任务按 8 深度队列串行执行，所以云端把"摇头三下"拆成间隔约 470ms 的三次调用时，
+三次都会排队跑完、不会被丢弃。总线连续两次不回包，worker 会通过 PY32 IO 扩展器重新拉一次舵机电源
+（`VM_EN`）并继续探测。
+
+## 音频参数是故意钉死的
+
+输入输出都是 `24000 Hz`，`AUDIO_INPUT_REFERENCE=false`，esp-sr 的 NS-Net2 降噪**关闭**
+（`ns_init = false`）。ES7210 拿不到喇叭的回采信号，CoreS3 物理上做不了硬件 AEC；而 NS-Net2 是在
+`afe_feed()` 里同步跑的，单帧超过 10ms 预算，后果是输入环形缓冲被撑爆、`task_wdt` 每 5 秒触发、舵机丢包。
+推导和实测记录见 [docs/stackchan.md](docs/stackchan.md)。
+
+## 这个仓库有意不放的东西
+
+- **不放编译好的固件。** 自己源码编译、刷 5 个分区。也不提供合并好的 16MB 整包镜像，因为那条路径会擦 NVS。
+- **不做人脸追踪。** 是主动删掉的；拍照功能仍在。
+- **不放 Pi 侧 bridge 代码。** `main/audio/radio_stream_receiver.cc` 就是接收端契约，发送端请自己按格式实现。
+- **不是 CoreS3 的通用固件。** 它直接改的是 `m5stack/core-s3` 板卡目录，别拿它给裸 CoreS3 做 OTA 分发。
+
+## 上手
+
+```sh
+python3 scripts/build.py m5stack/core-s3        # 配置 + 编译
+idf.py -p /dev/cu.usbmodem14101 flash            # 5 个分区一次刷完
+```
+
+板卡名要用 `厂商/型号` 形式，不是 `config.json` 里的 `type` 字段。首次开机设备会开一个 `Xiaozhi-xxxx`
+热点做配网。**电池接好、底座通电**，否则舵机总线的表现是"任何波特率都不回包"，看着像固件坏了，其实电没到。
+
+环境与可复现性说明：[BUILD.md](BUILD.md)。
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [BUILD.md](BUILD.md) | ESP-IDF 6.0.3 环境、构建入口、可复现范围 |
+| [docs/stackchan.md](docs/stackchan.md) | 硬件前提、各功能内部实现、已知限制 |
+| [docs/stackchan-tests.md](docs/stackchan-tests.md) | 回归用例 —— **任何**改动之后 P0 必须全过 |
+| [UPSTREAM.md](UPSTREAM.md) | 与上游的每一处差异，以及后续 merge 流程 |
+| [STACKCHAN_CHANGES.md](STACKCHAN_CHANGES.md)、[docs/port-stackchan-changelog.md](docs/port-stackchan-changelog.md) | 移植过程记录 |
+
+<details>
+<summary><b>上游 README 原文</b> —— 完整功能列表、138 个板卡目录、171 个发布变体</summary>
 
 ## 介绍
 
@@ -166,3 +224,5 @@
    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
  </picture>
 </a>
+
+</details>

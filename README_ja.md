@@ -2,6 +2,8 @@
 
 （日本語 | [中文](README_zh.md) | [English](README.md)）
 
+> **本リポジトリは M5Stack StackChan 向けの fork です。** StackChan 固有の内容（頭の動作、タッチでの割り込み、ラジオ配信、固定した音声パラメータ）は [English](README.md) と [中文](README_zh.md) の冒頭にまとめてあります。以下は上流 xiaozhi-esp32 の原文です。
+
 ## はじめに
 
 👉 [人間：AIにカメラを装着 vs AI：その場で飼い主が3日間髪を洗っていないことを発見【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)

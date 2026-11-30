@@ -1,15 +1,71 @@
-# An MCP-based Chatbot
+# StackChan Voice Assistant Firmware
 
-> **这是 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 的 StackChan fork。** 目标硬件是 M5Stack StackChan（CoreS3 + K151 舵机底座），带头部动作 MCP 工具、触摸中断、电台播放、代码绘制的表情头像。
->
-> 本仓库**只放源码，不放编译好的固件**。烧到自己的机器上：
-> ```sh
-> python3 scripts/build.py m5stack/core-s3     # 配置 + 编译
-> idf.py -p /dev/cu.usbmodem14101 flash        # 5 个分区一次刷完
-> ```
-> 环境与可复现性说明见 [BUILD.md](BUILD.md)，功能与硬件前提见 [docs/stackchan.md](docs/stackchan.md)，与上游的合并关系见 [UPSTREAM.md](UPSTREAM.md)，改动后必须跑的回归项见 [docs/stackchan-tests.md](docs/stackchan-tests.md)。
+Firmware for the **M5Stack StackChan** robot: an ESP32-S3 voice assistant with a head that
+actually moves. This is a working fork of [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) —
+upstream board support and protocols stay intact, everything StackChan-specific lives in
+`main/boards/m5stack/core-s3/` plus two files under `main/audio/`.
 
 (English | [中文](README_zh.md) | [日本語](README_ja.md))
+
+## What the robot does
+
+| Capability | How |
+|---|---|
+| Voice assistant | Offline wake word, then streaming ASR → LLM → TTS over WebSocket or MQTT/UDP, answered by the XiaoZhi (小智) cloud agent you bind to it |
+| Head motion | Two Feetech SCSCL servos on UART1 (yaw `id1`, pitch `id2`), exposed as MCP tools the model can call: `self.robot.head_action` (`nod` / `shake`) and `self.robot.set_head_pose` (`center` / `up` / `down` / `left` / `right`, held for 30 s) |
+| Being petted | The 3-zone SI12T capacitive touch on the head sends a scene description to the model so it replies in character; press-and-drag on the resistive screen triggers heart eyes, blush and a head tilt |
+| Radio | The device hosts `ws://<device-ip>:8888/audio` and a companion script on a Raspberry Pi pushes already-decoded raw Opus frames (BinaryProtocol2). **All transcoding happens on the Pi** — the ESP32 only plays what arrives |
+| Camera | GC0308 stills via `self.camera.take_photo`, so "look at this" works |
+| Face and lights | The avatar is drawn in code (no sprite assets); emotions drive the face, 12 WS2812 LEDs and the head together |
+
+Servo commands run serially on a resident worker task with an 8-deep queue, so when the cloud
+splits "shake three times" into three calls ~470 ms apart none of them get dropped. If the bus
+fails to answer twice in a row, the worker re-asserts servo power through the PY32 IO expander
+(`VM_EN`) and keeps probing.
+
+## The audio parameters are fixed on purpose
+
+`24000 Hz` in and out, `AUDIO_INPUT_REFERENCE=false`, and esp-sr's NS-Net2 denoiser **off**
+(`ns_init = false`). The ES7210 cannot sample the speaker, so hardware AEC is physically not
+available on CoreS3; and NS-Net2 runs synchronously inside `afe_feed()`, overruns the 10 ms
+budget, then starves the input ringbuffer, trips `task_wdt` and drops servo packets.
+Reasoning and measurements: [docs/stackchan.md](docs/stackchan.md).
+
+## What this repo deliberately does not contain
+
+- **No prebuilt firmware.** You build from source and flash 5 partitions. There is also no
+  merged 16 MB image, because that path wipes NVS.
+- **No face tracking.** Removed on purpose; photo capture still works.
+- **No Pi-side bridge code.** `main/audio/radio_stream_receiver.cc` is the receive contract —
+  write the sender yourself.
+- **Not a general CoreS3 firmware.** It modifies the `m5stack/core-s3` board directory in place,
+  so don't OTA it onto bare CoreS3 units.
+
+## Quick start
+
+```sh
+python3 scripts/build.py m5stack/core-s3        # configure + build
+idf.py -p /dev/cu.usbmodem14101 flash           # all 5 partitions at once
+```
+
+The board token is `manufacturer/type`, not the `type` field in `config.json`. On first boot the
+device opens a `Xiaozhi-xxxx` access point for Wi-Fi provisioning. **Batteries connected and the
+base powered on**, or the servo bus will look dead — it is a power state, not a firmware bug.
+
+Toolchain and reproducibility notes: [BUILD.md](BUILD.md).
+
+## Documentation
+
+| File | Contents |
+|---|---|
+| [BUILD.md](BUILD.md) | ESP-IDF 6.0.3 environment, build entry point, what is guaranteed reproducible |
+| [docs/stackchan.md](docs/stackchan.md) | hardware prerequisites, feature internals, known limitations |
+| [docs/stackchan-tests.md](docs/stackchan-tests.md) | regression suite — P0 must pass after **any** change |
+| [UPSTREAM.md](UPSTREAM.md) | every deviation from upstream and how to merge new upstream code |
+| [STACKCHAN_CHANGES.md](STACKCHAN_CHANGES.md), [docs/port-stackchan-changelog.md](docs/port-stackchan-changelog.md) | how the port was done |
+
+<details>
+<summary><b>Upstream README</b> — full feature list, 138 board directories and 171 release variants</summary>
 
 ## Introduction
 
@@ -179,3 +235,5 @@ If you have any ideas or suggestions, please feel free to raise Issues or join o
    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
  </picture>
 </a>
+
+</details>
