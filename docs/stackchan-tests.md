@@ -50,13 +50,40 @@
 
   后文所有"日志里必须有/必须没有"都是指 `/tmp/regress.log`。
 
+- P0-3 需要重复冷启动（间歇性事件一次抓不够），把上面脚本改成 N 轮、每轮写到独立文件：
+
+  ```sh
+  for i in $(seq 1 10); do
+    PORT=/dev/cu.usbmodem14101 SECONDS=30 OUT=/tmp/repro-$i.log \
+      $IDF_PYTHON_ENV_PATH/bin/python3 - <<'PY' >/dev/null 2>&1
+  import serial, time, os
+  port, secs, out = os.environ["PORT"], int(os.environ["SECONDS"]), os.environ["OUT"]
+  s = serial.Serial(port, 115200, timeout=0.5); time.sleep(0.3); s.reset_input_buffer()
+  s.setDTR(False); s.setRTS(True); time.sleep(0.15); s.setRTS(False)
+  with open(out, "wb") as f:
+      t = time.time()
+      while time.time() - t < secs:
+          d = s.read(8192)
+          if d: f.write(d); f.flush()
+  s.close()
+  PY
+    printf '%2d bytes=%s boots=%s abort=%s ESP_ERR_CHECK=%s\n' "$i" \
+      "$(stat -f %z /tmp/repro-$i.log)" \
+      "$(grep -c 'ESP-ROM:esp32s3' /tmp/repro-$i.log)" \
+      "$(grep -c 'abort() was called' /tmp/repro-$i.log)" \
+      "$(grep -c 'ESP_ERROR_CHECK' /tmp/repro-$i.log)"
+  done
+  ```
+
+  判定：`boots` 必须是 1，`abort` / `ESP_ERR_CHECK` 必须是 0。崩过一次的设备后面还能正常跑，所以**只看尾部一段日志会把崩溃漏掉** —— 必须按轮次统计。
+
 ## 2. P0 —— 每次改动必跑
 
 | # | 检查 | 怎么跑 | PASS 判据 |
 |---|---|---|---|
 | P0-1 | 干净配置能编译 | `python3 scripts/build.py m5stack/core-s3` | 退出码 0，且 `build/xiaozhi.bin` 比之前新；把 `shasum -a 256 build/xiaozhi.bin` 记进报告 |
 | P0-2 | 5 个分区都刷进去 | `$IDF_PYTHON_ENV_PATH/bin/python3 $IDF_PATH/tools/idf.py -p /dev/cu.usbmodem14101 flash` | `0x0 / 0x8000 / 0xd000 / 0x800000 / 0x20000` 五次都是 `Hash of data verified` |
-| P0-3 | 开机不崩、不喂狗 | 抓 75 秒串口 | **不得**出现 `Guru Meditation`、`abort()`、`task_wdt`、`Ringbuffer of AFE(FEED) is full`、`Rebooting` |
+| P0-3 | 开机不崩、不喂狗 | **连续 10 次冷启动，每次抓 30 秒**（循环脚本见 §1 末尾；单次 75 秒窗口不够，原因见 §7） | 每份日志只允许 1 个 boot（`grep -c "ESP-ROM:esp32s3"` = 1）；**不得**出现 `Guru Meditation`、`abort()`、`ESP_ERROR_CHECK failed`、`Backtrace:`、`task_wdt`、`Ringbuffer of AFE(FEED) is full`、`Rebooting` |
 | P0-4 | 舵机总线可用 | 同上 | `Servo: SCS bus init OK on UART1 GPIO6/7 @1Mbps`；`Probe id=1 ... fw=` 与 `Probe id=2 ... fw=` 各一条；`Torque enable id=1 ack=1`、`id=2 ack=1` |
 | P0-5 | idle scan 真在动 | 同上 | 至少 3 条 `Servo: MoveTo yaw=... wr=(1,1)`，相邻间隔约 4 s；`wr=(0,0)` 说明总线没写进去 |
 | P0-6 | 舵机供电链路 | 同上 | `PY32 found! version=`、`Servo power enabled (VM_EN), verified by read-back`，且周期性健康行 `PY32 (0x6F): OK \| Servo bus: OK` |
@@ -165,3 +192,31 @@ PY
 - `INA226[sample]` 一堆 W 级日志是诊断打印，不是错误。
 - P0-2 只刷 app（`--app-offset` 或单独 `0x20000`）时，其他分区是旧的；改了资源或分区表却不整片刷，会看到与代码不符的怪现象。
 - `could not open port /dev/cu.usbmodem14101` / `/dev/cu.usb*` 整个消失：CoreS3 走的是原生 USB-CDC，机身断电、拔线或一次复位失败都会让它从系统里消失，不是固件崩溃。先看机身开关和线，再重跑；不要为了"让它出现"去刷 `merged-binary.bin`（那会连 NVS 一起抹掉，得重新配网）。
+
+## 7. 已登记、暂不修复的缺陷
+
+### D1 — AXP2101 读超时会让设备多重启一次（2026-11-30 登记，决定暂不修）
+
+- **现象**：刷完机后的第一次启动，约 7.3 秒处出现这一段，之后设备恢复正常，舵机/音频/电台全都好用，所以很容易被当成"刷机抖动"忽略：
+
+  ```
+  W (7354) M5StackCoreS3Board: FT6336 read failed: 0x107
+  ESP_ERROR_CHECK failed: esp_err_t 0x107 (ESP_ERR_TIMEOUT) at 0x42028d9a
+  file: "./main/boards/common/i2c_device.cc" line 43
+  func: uint8_t I2cDevice::ReadReg(uint8_t)
+  abort() was called at PC 0x403862ea on core 0
+  Backtrace: 0x40386329:0x3fcb18a0 0x403862f5:0x3fcb18c0 ...
+  Rebooting...
+  ```
+
+- **根因**（用 addr2line 打出来的实际栈，不是猜的）：`app_main → Application::Run() → LvglDisplay::UpdateStatusBar() → M5StackCoreS3Board::GetBatteryLevel() → Axp2101::IsCharging() → Axp2101::GetBatteryCurrentDirection() → I2cDevice::ReadReg()`。`i2c_device.cc:43` 与 `axp2101.cc` 都是**上游原样代码**，`ReadReg` 里是 `ESP_ERROR_CHECK` —— 内部 I2C 总线只要有一次超时，状态栏的周期电量读取就会直接 abort。同一时间窗口里 FT6336 也报 `0x107`，而 170 ms 前 INA226 还读成功，说明是总线**瞬时争用/卡塞**，不是某个器件坏了。
+- **频率**：整场只见到 1 次（刷机后首启）；随后连续 4 轮冷启动 × 30 秒全部干净。更早的日志里"宽容侧"的 `FT6336 read failed` 出现过 2 次 —— 那条走 `ReadRegs`，是我们移植时特意改成返回错误码的，所以只告警不崩。
+- **为什么不修**：修要么改公共层 `ReadReg` 的语义（所有板卡都可能拿到静默错值，比如电量读成 0），要么只给我们板卡的 `GetBatteryLevel` 加探测再跳过。当前选择保持上游行为，接受"极低概率多重启一次"。
+- **再遇到时的处理**：先核对日志里的 `ELF file SHA256` 与 `build/xiaozhi.bin` 是同一份，再符号化：
+
+  ```sh
+  ~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-addr2line \
+    -pfiaC -e build/xiaozhi.elf 0x40386329 0x403862f5 0x40384833 0x403862ea 0x42028d9a
+  ```
+
+- **重新评估的触发条件**：P0-3 的 10 轮里出现 ≥ 1 次，或实际使用中报告"没人碰它自己重启" —— 那就回来修，优先做板卡级探测（先 `ReadRegs` 探一次，失败就本轮跳过 PMIC），不动公共层。

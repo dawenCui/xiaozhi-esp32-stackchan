@@ -76,6 +76,7 @@ idf.py -p /dev/cu.usbmodem14101 flash         # 串口按实际设备名替换
 - 头部姿势只有 5 个离散方向，yaw 被限制在 ±25°，说"往右转 80 度"只会转到上限。
 - 电台播放时绕过了 AFE（`EnableVoiceProcessing(false)` + 关唤醒词），此时不能语音打断，只能靠触摸停止。
 - 本项目直接改的是 `m5stack/core-s3` 这个板卡目录本身。如果你手上是**裸 CoreS3（没有 StackChan 底座）**，刷进去只是头部功能报总线失联，屏幕/语音仍可用；但请不要把它当作 CoreS3 的通用固件做 OTA 分发。
+- 内部 I2C 总线偶发超时，`I2cDevice::ReadReg` 是 `ESP_ERROR_CHECK`，撞上就会 `abort()` + 多重启一次（现场与根因登记在 `docs/stackchan-tests.md` §7 D1，当前决定不修）。重启后功能正常，判断依据是日志里的 `ESP_ERROR_CHECK failed ... i2c_device.cc line 43`。
 
 ## 相关文档
 
