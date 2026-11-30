@@ -1018,6 +1018,12 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
+            // 聆听中注入的通知：会话挂断后回到这里，重建唤醒会话把通知送达
+            if (!pending_notification_text_.empty()) {
+                std::string text = std::move(pending_notification_text_);
+                pending_notification_text_.clear();
+                BeginWakeWordInvoke(text);
+            }
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1297,20 +1303,62 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
     }
 }
 
-void Application::SendUserText(const std::string& text) {
-    if (!protocol_) return;
+bool Application::SendUserText(const std::string& text) {
+    if (!protocol_) return false;
     auto state = GetDeviceState();
     if (state == kDeviceStateIdle) {
         // 待机时走标准唤醒路径建立 channel
         WakeWordInvoke(text);
-    } else if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
+        return true;
+    }
+    if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
         // 已在对话中：直接发 detect 消息，不打断 channel 也不重新唤醒
         Schedule([this, text]() {
             if (protocol_) {
                 protocol_->SendWakeWordDetected(text);
             }
         });
+        return true;
     }
+    return false;
+}
+
+bool Application::InjectNotification(const std::string& text) {
+    if (!protocol_) {
+        return false;
+    }
+    auto state = GetDeviceState();
+    if (state == kDeviceStateIdle || state == kDeviceStateNotifying) {
+        // 待机/播放服务器通知：走标准唤醒路径建立 channel
+        WakeWordInvoke(text);
+        return true;
+    }
+    if (state == kDeviceStateListening) {
+        // 聆听中直接发 detect 会被云端忽略（实测），必须挂断当前会话，
+        // 回到 idle 后再按唤醒路径重建会话并发送
+        Schedule([this, text]() {
+            auto state = GetDeviceState();
+            if (state == kDeviceStateIdle) {
+                BeginWakeWordInvoke(text);
+            } else if (state == kDeviceStateListening) {
+                pending_notification_text_ = text;
+                if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                    protocol_->CloseAudioChannel();
+                } else {
+                    SetDeviceState(kDeviceStateIdle);
+                }
+            } else {
+                // 调度间隙状态可能翻到 speaking（云端恰好开始播报上一轮
+                // 回答）：Speaking 不可打断，暂存到回到 idle 再送达，不丢。
+                pending_notification_text_ = text;
+                ESP_LOGW(TAG, "InjectNotification deferred: state changed to %s",
+                         DeviceStateMachine::GetStateName(state));
+            }
+        });
+        return true;
+    }
+    // Speaking/Connecting/Activating/Upgrading/WifiConfiguring：交给调用方回 409 重试
+    return false;
 }
 
 bool Application::CanEnterSleepMode() {

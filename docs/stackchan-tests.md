@@ -95,6 +95,10 @@
 | P0-12 | 人脸追踪确实被删掉了 | 抓串口 | **不得**出现任何 FaceTracker / 追踪相关日志；代码里 `grep -rn "FaceTracker" main/` 应为空 |
 | P0-13 | 联网与版本通道正常 | 抓串口 | `sta ip: 192.168.x.x`、`Ota: Current version:`、`Application: Activation done` |
 | P0-14 | 内存没有恶化 | 抓串口 | `SystemInfo: free sram:` 稳态 ≥ 60000，`minimal sram:` ≥ 25000（基线：free 75675 / min 33468） |
+| P0-15 | 待机通知送达（N1 设备侧） | 待机时 POST `/notify`，抓串口 | 200；`Notify injected` → `State: idle -> connecting` → `Wake word detected:` 三行在注入后 5 s 内出现 |
+| P0-16 | 聆听通知送达（N4 设备侧） | 进入 `listening` 后立刻 POST `/notify` | 200；`Notify injected` 之后出现 `State: ... -> connecting` → `Wake word detected:`；注入时仍在 listening 则其间必须有 `Closing audio channel` 与 `listening -> idle`。若日志出现 `InjectNotification deferred`（注入瞬间云端开始播报），本次不计，重试取稳定 listening 窗口 |
+| P0-17 | 说话中通知被拒（N5 设备侧） | 日志出现 `listening -> speaking` 后立刻 POST `/notify` | HTTP 409；日志无 `Notify injected`、无 `Abort speaking` |
+| P0-18 | 电台通知打断（N3 设备侧） | WS 推 1 帧进入电台后 POST `/notify` | 200；`Radio playing interrupted by notify` → `Shut down socket` → `Re-enabling voice processing after radio interrupt` → `Notify injected` → `State: idle -> connecting` → `Wake word detected:` |
 
 电台握手探针（P0-10 用）：
 
@@ -151,6 +155,18 @@ PY
 | R5 `[机]` | 断连后语音自动恢复 | 握手、发 1 个二进制帧，然后分别用正常 close(1000) 和 RST（`SO_LINGER 0`）断开；抓串口 | 两种断开都出现 `Client disconnected` → `Scheduling delayed voice re-enable (3s)`，3 秒后 `Delayed voice re-enable triggered (no radio clients)`；之后唤醒词可正常唤醒 |
 | R6 `[机]` | 控制帧不破坏连接 | 连接后发 PING（payload 任意），等 25 s 再断开 | 收到同 payload 的 PONG；连接期间无 `WebSocket read failed`；断开后按 R5 恢复 |
 
+### N 组：通知注入（改 `radio_stream_receiver.cc` 的 `/notify`、`Application::InjectNotification` 路径时）
+
+**总规则（2026-11-30 定）**：只要设备不在 Speaking，收到的通知必须立刻送达（必要时挂断重建会话让云端播报）；Speaking 时返回 409 由 Pi 侧重试；电台播放中必须打断电台后送达。设备侧送达链路是确定的（200 → `Notify injected` → 会话重建 → `Wake word detected`），云端是否回话存在波动（见 §6）。
+
+| # | 用例 | 操作 | PASS |
+|---|---|---|---|
+| N1 `[机]` | 待机注入送达 | 待机时 `curl -X POST --data '小智，Pai 的任务完成了' http://<设备IP>:8888/notify` | 200；日志 `Notify injected` → `State: idle -> connecting` → `Wake word detected:`；云端正常时出现 `>> ...` 回显与 `listening -> speaking` |
+| N2 `[机]` | 非法请求体拒绝 | 空 body → 400；超过 512 字节 → 413 | 状态码正确，日志无 `Notify injected` |
+| N3 `[机]` | 电台播放中打断并送达 | WS 连上 8888 并推至少一帧进入电台模式，然后 POST `/notify` | 200；`Radio playing interrupted by notify` → `Shut down socket` → `Re-enabling voice processing after radio interrupt` → `Notify injected` → `State: idle -> connecting` → `Wake word detected:`；电台声音立刻停止 |
+| N4 `[机]` | 聆听中注入重建会话 | 唤醒进入 `listening` 后（不说话、不等云端回复）立刻 POST `/notify` | 200；`Notify injected` → `Closing audio channel` → `State: listening -> idle` → `State: idle -> connecting` → `Wake word detected:`（若云端先 goodbye，允许走 idle 分支，但链路终点不变）。注入后状态在调度间隙翻到 `speaking`（云端恰好开始播报）时，设备记 `InjectNotification deferred` 并暂存，回到 idle 后自动送达——200 之后绝不静默丢弃 |
+| N5 `[机]` | 说话中不打断 | 设备 `speaking` 期间 POST `/notify` | 409 `device busy`；日志无 `Notify injected`、无 `Abort speaking`；当前回答自然播完（会话自然 goodbye 的 `Closing audio channel` 不算违规） |
+
 ### C 组：摄像头（改 `esp_video.cc`、相机 Kconfig、config.json 的 `build_options` 时）
 
 | # | 用例 | 操作 | PASS |
@@ -165,8 +181,8 @@ PY
 | `main/boards/m5stack/core-s3/m5stack_core_s3.cc` | P0 全部 | S 组 + T 组 |
 | `main/boards/m5stack/core-s3/config.h`、`config.json` | P0 全部 | A1 A4、C2（引脚/采样率/相机镜像都在这里） |
 | `main/audio/**`、`cores3_audio_codec.cc` | P0 全部 | A 组 + R 组 |
-| `main/audio/radio_stream_receiver.cc` | P0 全部 | R 组 + S4（电台会拉低舵机电压） |
-| `main/protocols/**`、`main/application.*` | P0 全部 | A 组 + T2 |
+| `main/audio/radio_stream_receiver.cc` | P0 全部 | R 组 + N 组 + S4（电台会拉低舵机电压） |
+| `main/protocols/**`、`main/application.*` | P0 全部 | A 组 + T2 + N 组 |
 | `main/boards/common/esp_video.cc`、相机相关 Kconfig | P0 全部 | C 组 |
 | `sdkconfig.defaults*`、`partitions/**` | P0 全部（P0-1 必须**删掉 `sdkconfig` 重跑**） | A 组 + R 组 |
 | merge `upstream/main` | P0 全部 | **P1 全部** |
@@ -186,6 +202,7 @@ PY
 | 舵机命令走常驻 worker，串行 + 掉线自愈 | `87a821` | P0-4、P0-5、P0-6、S1、S4 |
 | 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
+| 后台任务完成通知注入：非 Speaking 必达、Speaking 409、电台可打断（`POST /notify` → `InjectNotification`） | 本需求提交（hash 待补） | P0-15、P0-16、P0-17、P0-18、N1、N2、N3、N4、N5 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 
@@ -194,6 +211,7 @@ PY
 - `INA226[sample]` 一堆 W 级日志是诊断打印，不是错误。
 - P0-2 只刷 app（`--app-offset` 或单独 `0x20000`）时，其他分区是旧的；改了资源或分区表却不整片刷，会看到与代码不符的怪现象。
 - `could not open port /dev/cu.usbmodem14101` / `/dev/cu.usb*` 整个消失：CoreS3 走的是原生 USB-CDC，机身断电、拔线或一次复位失败都会让它从系统里消失，不是固件崩溃。先看机身开关和线，再重跑；不要为了"让它出现"去刷 `merged-binary.bin`（那会连 NVS 一起抹掉，得重新配网）。
+- 通知注入后云端偶发不回话（实测 4 轮 2 成）：表现为 2～4 s 内快速 goodbye，或约 60 s 后静默 farewell。成功特征是日志出现 `Application: >> <注入文本>` 回显（云端把它当用户说话并调工具）；失败轮没有 `>>`。这是云端 detect 通道的波动，不是设备丢注入 —— P0-15/16/18 只判设备侧链路（`Notify injected` → `connecting` → `Wake word detected`），端到端送达由 Pi 侧以工具调用为确认并重发。
 
 ## 7. 已登记、暂不修复的缺陷
 

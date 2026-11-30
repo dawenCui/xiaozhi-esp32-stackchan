@@ -110,7 +110,11 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
-    void SendUserText(const std::string& text);
+    // 把文本当作「用户说的话」注入对话；协议未连接或状态不支持时返回 false。
+    bool SendUserText(const std::string& text);
+    // 通知注入：非 Speaking 状态下第一时间送达（聆听中会挂断并重建会话）；
+    // Speaking/启动中/配网中/协议未连接时返回 false，由调用方回 409。
+    bool InjectNotification(const std::string& text);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -152,6 +156,7 @@ private:
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+    std::string pending_notification_text_;  // 聆听中注入：挂断会话回 idle 后重建会话发送
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 

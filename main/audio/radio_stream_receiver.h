@@ -47,9 +47,13 @@ private:
     
     // WebSocket handler
     static esp_err_t WsHandler(httpd_req_t* req);
+
+    // POST /notify：Pi 后台任务完成推送，注入为用户文本
+    static esp_err_t NotifyHandler(httpd_req_t* req);
     
     // 实例方法
     esp_err_t HandleWebSocket(httpd_req_t* req);
+    esp_err_t HandleNotify(httpd_req_t* req);
     void HandleBinaryFrame(httpd_req_t* req, const uint8_t* data, size_t len);
     void AddClient(httpd_req_t* req);
     void RemoveClient(httpd_req_t* req);

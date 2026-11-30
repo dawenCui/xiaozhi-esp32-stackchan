@@ -7,12 +7,16 @@
 #include <esp_log.h>
 
 #include "audio_service.h"
+#include "application.h"
 #include "board.h"
 
 #define TAG "RadioReceiver"
 
 // BinaryProtocol2 帧头长度: version(2) + type(2) + reserved(4) + timestamp(4) + payload_size(4) = 16
 constexpr size_t kBinaryProtocol2HeaderSize = 16;
+
+// /notify 请求体上限，与 Pi 侧 NOTIFY_MAX_BYTES 保持一致
+constexpr size_t kNotifyMaxBodyBytes = 512;
 
 RadioStreamReceiver* RadioStreamReceiver::instance_ = nullptr;
 
@@ -56,6 +60,14 @@ bool RadioStreamReceiver::Start() {
         .handle_ws_control_frames = true,
     };
     httpd_register_uri_handler(server_, &ws_uri);
+
+    httpd_uri_t notify_uri = {
+        .uri = "/notify",
+        .method = HTTP_POST,
+        .handler = NotifyHandler,
+        .user_ctx = this,
+    };
+    httpd_register_uri_handler(server_, &notify_uri);
 
     // 创建延迟重新启用语音处理的定时器
     if (voice_reenable_timer_ == nullptr) {
@@ -157,6 +169,48 @@ esp_err_t RadioStreamReceiver::HandleWebSocket(httpd_req_t* req) {
     }
 
     return ESP_OK;
+}
+
+esp_err_t RadioStreamReceiver::NotifyHandler(httpd_req_t* req) {
+    if (instance_ == nullptr) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no instance");
+    }
+    return instance_->HandleNotify(req);
+}
+
+esp_err_t RadioStreamReceiver::HandleNotify(httpd_req_t* req) {
+    if (req->content_len == 0) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "empty body");
+    }
+    if (req->content_len > kNotifyMaxBodyBytes) {
+        return httpd_resp_send_err(req, HTTPD_413_CONTENT_TOO_LARGE, "body too large");
+    }
+
+    char body[kNotifyMaxBodyBytes + 1];
+    size_t received = 0;
+    while (received < req->content_len) {
+        int ret = httpd_req_recv(req, body + received, req->content_len - received);
+        if (ret <= 0) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "recv failed");
+        }
+        received += ret;
+    }
+    body[received] = '\0';
+
+    // 电台播放中收到通知：打断电台，通知优先送达（非 Speaking 必达）
+    if (IsPlaying()) {
+        ESP_LOGI(TAG, "Radio playing interrupted by notify");
+        DisconnectAllClients();
+    }
+
+    if (!Application::GetInstance().InjectNotification(std::string(body, received))) {
+        // Speaking/启动中/配网中/协议未连接：409，交给 Pi 侧重试
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_send(req, "device busy", HTTPD_RESP_USE_STRLEN);
+    }
+
+    ESP_LOGI(TAG, "Notify injected (%zu bytes): %.40s", received, body);
+    return httpd_resp_send(req, "ok", HTTPD_RESP_USE_STRLEN);
 }
 
 void RadioStreamReceiver::HandleBinaryFrame(httpd_req_t* req, const uint8_t* data, size_t len) {
