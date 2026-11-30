@@ -202,7 +202,7 @@ PY
 | 舵机命令走常驻 worker，串行 + 掉线自愈 | `87a821` | P0-4、P0-5、P0-6、S1、S4 |
 | 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
-| 后台任务完成通知注入：非 Speaking 必达、Speaking 409、电台可打断（`POST /notify` → `InjectNotification`） | 本需求提交（hash 待补） | P0-15、P0-16、P0-17、P0-18、N1、N2、N3、N4、N5 |
+| 后台任务完成通知注入：非 Speaking 必达、Speaking 409、电台可打断（`POST /notify` → `InjectNotification`） | 0f958c55 | P0-15、P0-16、P0-17、P0-18、N1、N2、N3、N4、N5 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 
