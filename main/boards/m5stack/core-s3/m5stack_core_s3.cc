@@ -1160,6 +1160,15 @@ public:
 
     void SetServo(StackChanServo* s) { servo_ = s; }
     void SetLedUpdater(std::function<void(const char*)> fn) { led_updater_ = std::move(fn); }
+    void SetNotifyUpdater(std::function<void(bool)> fn) { notify_updater_ = std::move(fn); }
+
+    void SetNotifyBadge(bool on) override {
+        SpiLcdDisplay::SetNotifyBadge(on);
+        DisplayLockGuard lock(this);
+        notify_badge_ = on;
+        RefreshBarsLocked();
+        if (notify_updater_) notify_updater_(on);
+    }
     void OnPetted() {
         if (!avatar_.IsReady()) return;
         DisplayLockGuard lock(this);
@@ -1251,9 +1260,11 @@ private:
     shizhou_avatar::LvglAvatar avatar_;
     StackChanServo* servo_ = nullptr;
     std::function<void(const char*)> led_updater_;
+    std::function<void(bool)> notify_updater_;
     esp_timer_handle_t avatar_init_timer_ = nullptr;
     esp_timer_handle_t idle_timer_ = nullptr;
     bool active_mode_ = false;
+    bool notify_badge_ = false;
     int canvas_w_ = 320;
     int canvas_h_ = 240;
     static constexpr uint64_t IDLE_TIMEOUT_US = 8 * 1000 * 1000;
@@ -1267,12 +1278,23 @@ private:
     void SetActiveLocked(bool active) {
         if (active == active_mode_) return;
         active_mode_ = active;
-        if (active) {
-            if (top_bar_)    lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
-            if (status_bar_) lv_obj_remove_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            if (top_bar_)    lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
-            if (status_bar_) lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+        RefreshBarsLocked();
+    }
+
+    void RefreshBarsLocked() {
+        if (top_bar_) {
+            if (active_mode_) {
+                lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (status_bar_) {
+            if (active_mode_ || notify_badge_) {
+                lv_obj_remove_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
 
@@ -1309,8 +1331,7 @@ private:
         if (emoji_box_) {
             lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
         }
-        if (top_bar_)    lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
-        if (status_bar_) lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+        RefreshBarsLocked();
 
         if (avatar_init_timer_) {
             esp_timer_stop(avatar_init_timer_);
@@ -1439,6 +1460,8 @@ private:
     // ---- PY32 持久 I2C 设备句柄（控 LED + 其他扩展）----
     i2c_master_dev_handle_t py32_dev_ = nullptr;
     bool led_manual_ = false;
+    bool led_notify_ = false;
+    std::string last_emotion_;
     // ---- BMI270 (IMU) ----
     i2c_master_dev_handle_t bmi_i2c_dev_ = nullptr;
     struct bmi2_dev bmi_dev_storage_ = {};
@@ -1708,7 +1731,8 @@ private:
 
     void UpdateLedsFromEmotion(const char* emotion) {
         if (!py32_dev_) return;
-        if (led_manual_) return;
+        last_emotion_ = emotion ? emotion : "";
+        if (led_manual_ || led_notify_) return;
         uint8_t r, g, b;
         if (!emotion) { r=60; g=35; b=10; }
         else if (!strcmp(emotion, "happy") || !strcmp(emotion, "laughing") || !strcmp(emotion, "funny")) { r=255; g=180; b=0; }
@@ -1845,6 +1869,7 @@ private:
                 for (int i = 0; i < 12; i++) colors[i] = color;
                 Py32SetLedFrame(colors, 12);
                 led_manual_ = true;
+                led_notify_ = false;  // 用户手动设色，接管通知灯
                 ESP_LOGI(TAG, "MCP set LED color: r=%d g=%d b=%d", r, g, b);
                 return true;
             });
@@ -1855,6 +1880,7 @@ private:
                 uint16_t off[12] = {};
                 Py32SetLedFrame(off, 12);
                 led_manual_ = true;
+                led_notify_ = false;  // 用户手动关灯，接管通知灯
                 ESP_LOGI(TAG, "MCP LED off");
                 return true;
             });
@@ -2368,6 +2394,18 @@ public:
         }
         avatar_display->SetLedUpdater([this](const char* emotion) {
             UpdateLedsFromEmotion(emotion);
+        });
+        avatar_display->SetNotifyUpdater([this](bool on) {
+            if (on) {
+                uint16_t amber = Rgb888To565(255, 180, 0);
+                uint16_t colors[12];
+                for (int i = 0; i < 12; i++) colors[i] = amber;
+                Py32SetLedFrame(colors, 12);
+                led_notify_ = true;
+            } else if (led_notify_) {
+                led_notify_ = false;
+                UpdateLedsFromEmotion(last_emotion_.c_str());
+            }
         });
         InitializeCamera();
         InitializeFt6336TouchPad();
