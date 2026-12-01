@@ -199,7 +199,7 @@ PY
 | 舵机命令走常驻 worker，串行 + 掉线自愈 | `87a821` | P0-4、P0-5、P0-6、S1、S4 |
 | 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
-| 静默通知提示：任务完成只亮琥珀灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`） | `<Task 4 提交后补哈希>` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6 |
+| 静默通知提示：任务完成只亮琥珀灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 
