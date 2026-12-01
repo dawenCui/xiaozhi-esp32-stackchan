@@ -161,16 +161,20 @@ PY
 
 ### AL 组：静默通知提示（改 `/alert`、`SetNotifyBadge` 路径时）
 
-**总规则（2026-12-01 定）**：任务完成只做视觉提示（琥珀灯 + 状态栏铃铛），不注入对话、不打断任何声音；用户问过结果（云端调 `pi_check_results`）后提示立即熄灭，否则 30 分钟兜底自动熄灭。
+**总规则（2026-12-01 定）**：任务完成只做视觉提示（琥珀呼吸灯 + 状态栏铃铛），不注入对话、不打断任何声音；用户问过结果（云端调 `pi_check_results`）后提示立即熄灭，否则 30 分钟兜底自动熄灭。灯色优先级：手动 MCP 色 > 通知琥珀呼吸 > 情绪色 > 听/说状态色（听=蓝、说=绿、连接=暗蓝）> 待机暖橙。**睡眠（省电）期间灯环保持熄灭**，唯一能点亮的是 `/alert` 琥珀呼吸，clear 后恢复熄灭。
 
 | # | 用例 | 操作 | PASS |
 |---|---|---|---|
-| AL-1 `[机+人]` | 点亮 | 待机时 `curl -X POST http://<设备IP>:8888/alert` | 200；日志 `NotifyBadge on`；状态栏右侧出现琥珀色铃铛（人工确认）；灯变琥珀色（人工确认） |
-| AL-2 `[机+人]` | 熄灭 | `curl -X POST http://<设备IP>:8888/alert/clear` | 200；日志 `NotifyBadge off`；铃铛消失、灯恢复当前情绪色 |
+| AL-1 `[机+人]` | 点亮 | 待机时 `curl -X POST http://<设备IP>:8888/alert` | 200；日志 `NotifyBadge on` + `LED notify: amber breathing`；状态栏右侧出现琥珀色铃铛（人工确认）；灯转琥珀色呼吸 35%→100% 脉动（人工确认） |
+| AL-2 `[机+人]` | 熄灭 | `curl -X POST http://<设备IP>:8888/alert/clear` | 200；日志 `NotifyBadge off`；铃铛消失、灯恢复自动色（待机暖橙 / 当前情绪色；睡眠中则保持熄灭） |
 | AL-3 `[机]` | 30 分钟兜底 | 点亮后不询问，等待 30 分钟（或临时把超时常量改 5s 重编验证一次后改回） | 日志 `NotifyBadge off`；铃铛消失 |
 | AL-4 `[机]` | 联调点亮 | 设备侧配置 `PI_ALERT_URL=http://<设备IP>:8888` 重启 bridge；跑一个后台任务 | bridge 日志 `alert 已发送: /alert`；设备铃铛亮起 |
 | AL-5 `[机]` | 问过即灭 | 对上一步结果说"任务完成了吗"触发 `pi_check_results` | bridge 日志 `alert 已发送: /alert/clear`；设备铃铛熄灭 |
 | AL-6 `[机]` | 不打断 | 电台播放中 / 对话中 `curl -X POST http://<设备IP>:8888/alert` | 200；日志无 `Radio playing interrupted`、无会话关闭/状态切换；声音不中断 |
+| AL-7 `[机+人]` | 通知覆盖听说 | 让它进入说话（或唤醒进入听取）后 `curl -X POST /alert` | 灯由绿/蓝切为琥珀呼吸（人工确认）；`/alert/clear` 后回到绿/蓝 |
+| AL-8 `[机+人]` | 听/说状态色 | 中性情绪下唤醒（listening）、再让它回答（speaking，情绪为 neutral 时） | 灯分别呈蓝 (0,110,255) / 绿 (0,170,70)（人工确认；情绪色优先，回复带 happy 等情绪时显示情绪色属预期） |
+| AL-9 `[机+人]` | 手动色优先 | 通知亮着时调 MCP `self.led.set_color`，再调 `self.led.auto` | 先立即变为手动色并停止呼吸；auto 后若通知仍在则恢复琥珀呼吸（人工确认） |
+| AL-10 `[机+人]` | 睡眠中通知 | 等设备进入睡眠（Idle 60 s 后背光变暗、灯环熄灭）→ `curl -X POST /alert` → 数秒后 `/alert/clear` | 睡眠中仍亮琥珀呼吸；clear 后灯环**保持熄灭**（人工确认；不得出现暗蓝紫 (10,5,30)——那是 `sleepy` 情绪色被误点亮的老 bug）；唤醒后恢复正常灯色 |
 
 ### C 组：摄像头（改 `esp_video.cc`、相机 Kconfig、config.json 的 `build_options` 时）
 
@@ -198,9 +202,12 @@ PY
 | R1–R3 | 在 Pi 上触发一次电台播放（bridge 要在跑），放完一首的头几秒即可 | `WebSocket handshake done` → `Client connected` → `Frame #n`，无 `Opus frame DROPPED`，有 `Disabling voice processing` |
 | R2 | 耳朵听：有无连续爆音/卡顿；断流后是否立刻停 | — |
 | R4 | 从 A 台直接切到 B 台 | 过渡干净，没有旧台残帧混音（`514b90` 修的行为） |
-| AL-1 / AL-2 | 眼看：状态栏右侧琥珀铃铛亮起 / 消失，12 颗灯转琥珀 (255,180,0) / 回到当前情绪色 | HTTP 200 + `Application: NotifyBadge on` / `off`（生效延迟应在 0.5 s 内） |
+| AL-1 / AL-2 | 眼看：状态栏右侧琥珀铃铛亮起 / 消失，12 颗灯转琥珀呼吸 35%→100% 脉动 / 恢复自动色（暖橙或情绪色） | HTTP 200 + `Application: NotifyBadge on` / `off` + `LED notify: amber breathing`（生效延迟应在 0.5 s 内） |
 | AL-3 | 什么都不用做，但要么真等 30 分钟，要么同意我临时把超时常量改成 5 s 重编验一次再改回 | 到时日志出现 `NotifyBadge off`，铃铛熄灭 |
 | AL-4 / AL-5 | 重启 bridge（`PI_ALERT_URL` 已经写进 `bridge/.env`），跑一个后台任务，等提示亮了之后问一句"任务完成了吗" | bridge 日志 `alert 已发送: /alert` → 设备亮；`alert 已发送: /alert/clear` → 设备灭 |
+| AL-7 / AL-8 | 唤醒它（灯应转蓝），问一句话等它开口（情绪为中性时灯应转绿）；说话中让我 curl 一次 `/alert`，再 `/alert/clear` | 灯蓝→绿→琥珀呼吸→绿；串口见 `LED notify: amber breathing` |
+| AL-9 | 通知亮着时让我调一次 `self.led.set_color`（比如设成紫色），再调 `self.led.auto` | 灯立刻变紫且停止呼吸；auto 后恢复琥珀呼吸（通知未清时） |
+| AL-10 | 等它睡着（屏幕变暗、灯环熄了）后让我 curl `/alert`，过几秒再 `/alert/clear` | 睡眠中灯环琥珀呼吸 → clear 后彻底熄灭；不得出现暗蓝紫 |
 | C2 | 让它拍一张照并发给 Pi/云端，把图给你看 | 出图成功；方向不颠倒、不镜像 |
 
 ## 4. 改了什么 → 跑哪些
@@ -233,7 +240,7 @@ PY
 | 舵机命令走常驻 worker，串行 + 掉线自愈 | `87a821` | P0-4、P0-5、P0-6、S1、S4 |
 | 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
-| 静默通知提示：任务完成只亮琥珀灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6 |
+| 静默通知提示：任务完成只亮琥珀呼吸灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`）；LED 优先级 = 手动 > 通知 > 情绪 > 听/说状态色 > 待机暖橙，睡眠中一律保持熄灭（`RefreshLeds`/`StartNotifyLed`/`asleep_`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6、AL-7、AL-8、AL-9、AL-10 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 

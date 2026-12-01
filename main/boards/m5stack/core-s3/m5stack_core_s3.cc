@@ -24,6 +24,8 @@
 #include <time.h>
 #include <sys/time.h>
 #include <memory>
+#include <mutex>
+#include <functional>
 #include "esp_sntp.h"
 #include "esp_video.h"
 #include "lvgl.h"
@@ -1444,6 +1446,14 @@ private:
     TouchPoint_t tp_;
 };
 
+class CallbackLed : public Led {
+public:
+    void OnStateChanged() override {
+        if (cb_) cb_();
+    }
+    std::function<void()> cb_;
+};
+
 class M5StackCoreS3Board : public WifiBoard {
 private:
     i2c_master_bus_handle_t i2c_bus_;
@@ -1461,7 +1471,13 @@ private:
     i2c_master_dev_handle_t py32_dev_ = nullptr;
     bool led_manual_ = false;
     bool led_notify_ = false;
+    bool asleep_ = false;
     std::string last_emotion_;
+    uint8_t manual_r_ = 0, manual_g_ = 0, manual_b_ = 0;
+    esp_timer_handle_t led_breath_timer_ = nullptr;
+    uint32_t breath_step_ = 0;
+    std::mutex led_frame_mutex_;
+    CallbackLed ring_led_;
     // ---- BMI270 (IMU) ----
     i2c_master_dev_handle_t bmi_i2c_dev_ = nullptr;
     struct bmi2_dev bmi_dev_storage_ = {};
@@ -1713,6 +1729,7 @@ private:
 
     bool Py32SetLedFrame(const uint16_t* rgb565_colors, size_t count) {
         if (!py32_dev_) return false;
+        std::lock_guard<std::mutex> lock(led_frame_mutex_);
         if (count > 12) count = 12;
         uint8_t data[24];
         for (size_t i = 0; i < count; i++) {
@@ -1729,13 +1746,17 @@ private:
         return ((uint16_t)(r & 0xF8) << 8) | ((uint16_t)(g & 0xFC) << 3) | (b >> 3);
     }
 
-    void UpdateLedsFromEmotion(const char* emotion) {
-        if (!py32_dev_) return;
-        last_emotion_ = emotion ? emotion : "";
-        if (led_manual_ || led_notify_) return;
-        uint8_t r, g, b;
-        if (!emotion) { r=60; g=35; b=10; }
-        else if (!strcmp(emotion, "happy") || !strcmp(emotion, "laughing") || !strcmp(emotion, "funny")) { r=255; g=180; b=0; }
+    void ApplyLedColor(uint8_t r, uint8_t g, uint8_t b) {
+        uint16_t color = Rgb888To565(r, g, b);
+        uint16_t colors[12];
+        for (int i = 0; i < 12; i++) colors[i] = color;
+        Py32SetLedFrame(colors, 12);
+    }
+
+    // 只对"有含义"的情绪返回 true；neutral / 未知情绪交给状态色兜底
+    static bool EmotionToRgb(const char* emotion, uint8_t& r, uint8_t& g, uint8_t& b) {
+        if (emotion == nullptr || emotion[0] == '\0') return false;
+        if (!strcmp(emotion, "happy") || !strcmp(emotion, "laughing") || !strcmp(emotion, "funny")) { r=255; g=180; b=0; }
         else if (!strcmp(emotion, "loving") || !strcmp(emotion, "kissy")) { r=255; g=0; b=100; }
         else if (!strcmp(emotion, "sad") || !strcmp(emotion, "crying")) { r=0; g=50; b=255; }
         else if (!strcmp(emotion, "angry")) { r=255; g=0; b=0; }
@@ -1749,12 +1770,83 @@ private:
         else if (!strcmp(emotion, "sleepy")) { r=10; g=5; b=30; }
         else if (!strcmp(emotion, "embarrassed")) { r=255; g=80; b=120; }
         else if (!strcmp(emotion, "silly")) { r=100; g=255; b=0; }
-        else { r=60; g=35; b=10; }  // neutral 暖橙待机
+        else return false;
+        return true;
+    }
 
-        uint16_t color = Rgb888To565(r, g, b);
-        uint16_t colors[12];
-        for (int i = 0; i < 12; i++) colors[i] = color;
-        Py32SetLedFrame(colors, 12);
+    // LED 优先级：手动 MCP 色 > 通知琥珀(呼吸) > 情绪色 > 状态色(听=蓝/说=绿/连接=暗蓝) > 待机暖橙
+    void RefreshLeds() {
+        if (!py32_dev_) return;
+        if (asleep_) {
+            // 睡眠中灯环保持熄灭：睡眠入口会 SetEmotion("sleepy")，若不拦截，
+            // /alert/clear 等任何 RefreshLeds 触发都会把 sleepy 情绪色 (10,5,30) 点亮
+            uint16_t off[12] = {};
+            Py32SetLedFrame(off, 12);
+            return;
+        }
+        if (led_manual_) {
+            ApplyLedColor(manual_r_, manual_g_, manual_b_);
+            return;
+        }
+        if (led_notify_) return;  // 呼吸定时器负责写帧
+        uint8_t r, g, b;
+        if (EmotionToRgb(last_emotion_.c_str(), r, g, b)) {
+            ApplyLedColor(r, g, b);
+            return;
+        }
+        switch (Application::GetInstance().GetDeviceState()) {
+            case kDeviceStateListening:  ApplyLedColor(0, 110, 255); break;  // 蓝
+            case kDeviceStateSpeaking:   ApplyLedColor(0, 170, 70);  break;  // 绿
+            case kDeviceStateConnecting: ApplyLedColor(0, 50, 140);  break;  // 暗蓝
+            default:                     ApplyLedColor(60, 35, 10);  break;  // 待机暖橙
+        }
+    }
+
+    void UpdateLedsFromEmotion(const char* emotion) {
+        if (!py32_dev_) return;
+        last_emotion_ = emotion ? emotion : "";
+        RefreshLeds();
+    }
+
+    void BreathStep() {
+        if (!led_notify_ || py32_dev_ == nullptr) {
+            if (led_breath_timer_ != nullptr) esp_timer_stop(led_breath_timer_);
+            return;
+        }
+        // 三角波 35%→100%→35%，30 步上行 + 30 步下行，50 ms 一步 ≈ 3 s 周期
+        constexpr uint32_t kHalf = 30;
+        uint32_t phase = breath_step_ % (kHalf * 2);
+        uint32_t level = phase < kHalf ? phase : (kHalf * 2 - phase);
+        uint32_t pct = 35 + level * 65 / kHalf;
+        ApplyLedColor((uint8_t)(180 * pct / 100), (uint8_t)(105 * pct / 100),
+                      (uint8_t)(30 * pct / 100));
+        breath_step_++;
+    }
+
+    void StartNotifyLed() {
+        led_notify_ = true;
+        if (led_manual_) return;  // 手动色优先，只记录通知状态，不覆盖呼吸
+        if (led_breath_timer_ == nullptr) {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void* arg) { static_cast<M5StackCoreS3Board*>(arg)->BreathStep(); };
+            args.arg = this;
+            args.dispatch_method = ESP_TIMER_TASK;
+            args.name = "led_breath";
+            args.skip_unhandled_events = true;
+            esp_timer_create(&args, &led_breath_timer_);
+        }
+        if (led_breath_timer_ == nullptr) return;
+        breath_step_ = 0;
+        esp_timer_stop(led_breath_timer_);
+        BreathStep();
+        esp_timer_start_periodic(led_breath_timer_, 50 * 1000);
+        ESP_LOGI(TAG, "LED notify: amber breathing");
+    }
+
+    void StopNotifyLed() {
+        led_notify_ = false;
+        if (led_breath_timer_ != nullptr) esp_timer_stop(led_breath_timer_);
+        RefreshLeds();
     }
 
     // ---- SI12T 3 区触摸（在主 I2C 总线 0x68 上）----
@@ -1861,34 +1953,34 @@ private:
                 Property("b", kPropertyTypeInteger, 0, 255),
             }),
             [this](const PropertyList& props) -> ReturnValue {
-                uint8_t r = props["r"].value<int>();
-                uint8_t g = props["g"].value<int>();
-                uint8_t b = props["b"].value<int>();
-                uint16_t color = Rgb888To565(r, g, b);
-                uint16_t colors[12];
-                for (int i = 0; i < 12; i++) colors[i] = color;
-                Py32SetLedFrame(colors, 12);
+                manual_r_ = props["r"].value<int>();
+                manual_g_ = props["g"].value<int>();
+                manual_b_ = props["b"].value<int>();
                 led_manual_ = true;
                 led_notify_ = false;  // 用户手动设色，接管通知灯
-                ESP_LOGI(TAG, "MCP set LED color: r=%d g=%d b=%d", r, g, b);
+                if (led_breath_timer_ != nullptr) esp_timer_stop(led_breath_timer_);
+                ApplyLedColor(manual_r_, manual_g_, manual_b_);
+                ESP_LOGI(TAG, "MCP set LED color: r=%d g=%d b=%d", manual_r_, manual_g_, manual_b_);
                 return true;
             });
         mcp.AddTool("self.led.turn_off",
             "Turn off the LED ring light.",
             PropertyList(),
             [this](const PropertyList&) -> ReturnValue {
-                uint16_t off[12] = {};
-                Py32SetLedFrame(off, 12);
+                manual_r_ = manual_g_ = manual_b_ = 0;
                 led_manual_ = true;
                 led_notify_ = false;  // 用户手动关灯，接管通知灯
+                if (led_breath_timer_ != nullptr) esp_timer_stop(led_breath_timer_);
+                ApplyLedColor(0, 0, 0);
                 ESP_LOGI(TAG, "MCP LED off");
                 return true;
             });
         mcp.AddTool("self.led.auto",
-            "Set LED back to automatic emotion-based color mode.",
+            "Set LED back to automatic color mode (emotion / device state / notification).",
             PropertyList(),
             [this](const PropertyList&) -> ReturnValue {
                 led_manual_ = false;
+                if (led_notify_) StartNotifyLed(); else RefreshLeds();
                 ESP_LOGI(TAG, "MCP LED auto mode");
                 return true;
             });
@@ -1936,6 +2028,7 @@ private:
     void InitializePowerSaveTimer() {
         power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
         power_save_timer_->OnEnterSleepMode([this]() {
+            asleep_ = true;
             GetDisplay()->SetPowerSaveMode(true);
             GetBacklight()->SetBrightness(10);
             servo_.PauseScan();
@@ -1945,15 +2038,11 @@ private:
             }
         });
         power_save_timer_->OnExitSleepMode([this]() {
+            asleep_ = false;
             GetDisplay()->SetPowerSaveMode(false);
             GetBacklight()->RestoreBrightness();
             servo_.ResumeScan();
-            if (py32_dev_) {
-                uint16_t neutral = Rgb888To565(60, 35, 10);
-                uint16_t colors[12];
-                for (int i = 0; i < 12; i++) colors[i] = neutral;
-                Py32SetLedFrame(colors, 12);
-            }
+            RefreshLeds();
         });
         power_save_timer_->OnShutdownRequest([this]() {
         });
@@ -2396,17 +2485,9 @@ public:
             UpdateLedsFromEmotion(emotion);
         });
         avatar_display->SetNotifyUpdater([this](bool on) {
-            if (on) {
-                uint16_t amber = Rgb888To565(255, 180, 0);
-                uint16_t colors[12];
-                for (int i = 0; i < 12; i++) colors[i] = amber;
-                Py32SetLedFrame(colors, 12);
-                led_notify_ = true;
-            } else if (led_notify_) {
-                led_notify_ = false;
-                UpdateLedsFromEmotion(last_emotion_.c_str());
-            }
+            if (on) StartNotifyLed(); else StopNotifyLed();
         });
+        ring_led_.cb_ = [this]() { RefreshLeds(); };
         InitializeCamera();
         InitializeFt6336TouchPad();
         InitializeBmi270();
@@ -2522,6 +2603,10 @@ public:
 
     virtual Display* GetDisplay() override {
         return display_;
+    }
+
+    virtual Led* GetLed() override {
+        return &ring_led_;
     }
 
     virtual Camera* GetCamera() override {
