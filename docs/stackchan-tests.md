@@ -50,6 +50,8 @@
 
   后文所有"日志里必须有/必须没有"都是指 `/tmp/regress.log`。
 
+  **注意**：光是 `serial.Serial()` 打开端口就可能把芯片复位一次（日志里会出现 `rst:0x15 (USB_UART_CHIP_RESET)`），不一定需要显式拉 RTS。所以网络类用例（P0-10、AL 组）必须**先开串口、等 `RadioReceiver: WebSocket server started` 之后再连 TCP**；反过来先连再开串口，握手会超时。已经开着的端口再读不会再复位。
+
 - P0-3 需要重复冷启动（间歇性事件一次抓不够），把上面脚本改成 N 轮、每轮写到独立文件：
 
   ```sh
