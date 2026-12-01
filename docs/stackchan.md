@@ -66,6 +66,15 @@ idf.py -p /dev/cu.usbmodem14101 flash         # 串口按实际设备名替换
 - 固件里没有任何电台地址、没有第三方解码库；
 - Pi 侧 bridge 脚本**不在本仓库**，需要自己按上面的帧格式实现（`main/audio/radio_stream_receiver.cc` 是设备侧的接收契约）。
 
+### 任务完成静默提示（`POST /alert`）
+
+同一个 8888 httpd 上还注册了两个无 body、恒返回 200 的端点，供 Pi 侧任务完成时调用：
+
+- `POST /alert`：点亮徽标——状态栏右侧出现琥珀色小铃铛（`FFB400`），12 颗 RGB 灯转琥珀 (255,180,0)，**表情不变、不开音频通道、不打断电台或对话**；
+- `POST /alert/clear`：熄灭，恢复到当前情绪对应的灯色。
+
+徽标状态由 `Application::SetNotifyBadge(bool)` 统一维护（`main/application.cc`），点亮时同时启动 30 分钟 `esp_timer` 兜底，超时自动熄灭。语义是"尽力而为"：设备离线或端口不通时 Pi 侧只记日志，不重试、不排队。
+
 ### 表情头像与情绪灯
 
 屏幕上是代码绘制的 avatar（不是贴图，`shizhou_avatar` 命名空间），情绪会驱动表情、12 颗 RGB 灯（写 PY32 的 LED RAM 后统一 refresh）与舵机动作。`set_head_pose` 保持期间会**跳过情绪自动触发的点头/摇头**，否则刚摆好的方向会被自己晃掉。
