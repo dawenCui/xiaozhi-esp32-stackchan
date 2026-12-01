@@ -8,7 +8,13 @@
 - **P1 按第 4 节的映射表选跑**：碰到哪个模块就跑哪一组。改到 `main/application.cc`、`main/audio/engines/afe_audio_engine.cc`、`main/boards/common/*` 这类公共文件，按表里"额外带上"的要求加跑。
 - **merge 上游之后：P0 + 全部 P1 一条不落。** 上游一次 200+ commit 的合并一定会撞到音频链路和 CoreS3 板卡文件。
 - **一条用例只有拿到证据才算 PASS。** 证据就是下面指定的那行日志 / 那个返回值；证据缺失即 FAIL，不允许"看起来没问题"。
-- 人工项（需要耳朵和手的）在 P1，标了 `[人]`；标 `[机]` 的能被命令直接判定。
+- 两个维度别混在一起看：
+  - `[机]` / `[人]` / `[机+人]` 说的是**判定证据**由命令给出，还是必须用耳朵和眼睛；
+  - **要不要你动手**是另一回事 —— 不少 `[机]` 用例（A1、S1、R1、AL-4…）也得你先开口说一句、摸一下头或重启 bridge，事情才会发生。所有需要你动手的条目集中收在第 3 节末尾的「人工清单」。
+- **回归固定分两步跑**（2026-12-01 定）：
+  1. 执行改动的一方先把 **P0 全部 + 第 4 节映射到的 P1 `[机]` 项**自动跑完，逐条贴命令返回值 / 日志原文；
+  2. 再把本次受影响的「人工清单」条目**原样发给用户**（编号 + 你要做的那一步 + 我在旁边看什么），等用户回 OK / 不 OK。判"不 OK"的当场进 §6 或 §7。
+  - 报告里必须显式写出"哪些没跑、为什么"，不要用"其余正常"糊过去。
 
 ### 更新这份清单的规则
 
@@ -173,6 +179,30 @@ PY
 | C1 `[机]` | 相机初始化 | 抓开机日志 | `gc0308: Detected Camera sensor PID=`、`EspVideo: Camera init success`、健康行 `Camera: OK` |
 | C2 `[人]` | 拍照可用且方向正确 | 让它拍一张照并发给 Pi/云端 | 出图、不上下颠倒、不左右镜像（`CONFIG_XIAOZHI_CAMERA_MIRROR_CONFIGURED` 一变，这条就可能翻车） |
 
+### 人工清单（回归时把本次相关的部分原样发给用户）
+
+这里收的是**必须由人配合**的条目 —— 不管是判定本身要靠耳朵/眼睛，还是事件得靠人开口/触摸/操作 Pi 才会发生。表里没有的（P0 全部、R5、R6、S3 的等待部分）都能自动跑完。
+
+| 编号 | 你要做的那一步 | 我同时在看的证据 |
+|---|---|---|
+| A1 | 安静房间、离设备 1 m，说"你好小智"，连做 5 次 | 状态切到 listening 的日志；5 次里至少成 4 次 |
+| A2 | 唤醒后问三个日常问题 | 转写与回答；有没有把后半句吃掉（AEC 误消除的老症状） |
+| A3 | 问一个需要长篇解释的问题，播放期间**别碰设备** | 无 `Ringbuffer ... full`、无 `task_wdt`，回答完整播完 |
+| A4 | 对话进行中再说一次"你好小智" | 当前回答被打断 + 重新进入唤醒 |
+| S1 | 说"摇头三下试试" | 三条 `Servo: Shake start (base=...)` 全 `wr=(1,1)`，无 `Bus stopped answering` |
+| S2 | 说"向左看"，然后 30 秒内问一句它会高兴的话（S3 的 30 秒等待顺带在这条里跑） | `MoveTo yaw=-25`、`Emotion gesture for 'happy' skipped: pose held`，之后 `Pose hold expired, resuming idle scan` |
+| S4 | 播一段电台（电压被拉低才是这条的意义），期间让它转个头 | 允许 `Servo: Bus dead: re-asserting VM_EN (attempt n/20)`，但必须 20 次内 `Servo: Servo bus recovered` |
+| S5 | 眼看它 idle 转头 | 平滑、不抖、不持续啸叫 —— 只有你能判 |
+| T2 | 摸一下头顶 | `SI12T touch -> （主人摸了摸小智的头）`，角色有反应、表情变爱心 |
+| T3 | 电台播放中摸头 | `Radio playing interrupted by SI12T touch`，声音立刻停 |
+| R1–R3 | 在 Pi 上触发一次电台播放（bridge 要在跑），放完一首的头几秒即可 | `WebSocket handshake done` → `Client connected` → `Frame #n`，无 `Opus frame DROPPED`，有 `Disabling voice processing` |
+| R2 | 耳朵听：有无连续爆音/卡顿；断流后是否立刻停 | — |
+| R4 | 从 A 台直接切到 B 台 | 过渡干净，没有旧台残帧混音（`514b90` 修的行为） |
+| AL-1 / AL-2 | 眼看：状态栏右侧琥珀铃铛亮起 / 消失，12 颗灯转琥珀 (255,180,0) / 回到当前情绪色 | HTTP 200 + `Application: NotifyBadge on` / `off`（生效延迟应在 0.5 s 内） |
+| AL-3 | 什么都不用做，但要么真等 30 分钟，要么同意我临时把超时常量改成 5 s 重编验一次再改回 | 到时日志出现 `NotifyBadge off`，铃铛熄灭 |
+| AL-4 / AL-5 | 重启 bridge（`PI_ALERT_URL` 已经写进 `bridge/.env`），跑一个后台任务，等提示亮了之后问一句"任务完成了吗" | bridge 日志 `alert 已发送: /alert` → 设备亮；`alert 已发送: /alert/clear` → 设备灭 |
+| C2 | 让它拍一张照并发给 Pi/云端，把图给你看 | 出图成功；方向不颠倒、不镜像 |
+
 ## 4. 改了什么 → 跑哪些
 
 | 改动位置 | 必跑 | 额外带上 |
@@ -185,6 +215,8 @@ PY
 | `main/boards/common/esp_video.cc`、相机相关 Kconfig | P0 全部 | C 组 |
 | `sdkconfig.defaults*`、`partitions/**` | P0 全部（P0-1 必须**删掉 `sdkconfig` 重跑**） | A 组 + R 组 |
 | merge `upstream/main` | P0 全部 | **P1 全部** |
+
+映射到某一组之后：该组的 `[机]` 项自动跑完，其中需要人配合的部分按 §3 末尾「人工清单」挑出对应编号发给用户，不要让用户自己回头翻这份文档。
 
 ## 5. 需求 ↔ 用例追溯
 
