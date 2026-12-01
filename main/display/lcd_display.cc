@@ -975,6 +975,13 @@ void LcdDisplay::SetupUI() {
     lv_obj_align(notification_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
+    bell_label_ = lv_label_create(status_bar_);
+    lv_label_set_text(bell_label_, MATERIAL_SYMBOLS_NOTIFICATIONS);
+    lv_obj_set_style_text_font(bell_label_, icon_font, 0);
+    lv_obj_set_style_text_color(bell_label_, lv_color_hex(0xFFB400), 0);
+    lv_obj_align(bell_label_, LV_ALIGN_TOP_RIGHT, -lvgl_theme->spacing(2), 0);
+    lv_obj_add_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
+
     status_label_ = lv_label_create(status_bar_);
     lv_obj_set_width(status_label_, LV_HOR_RES * 0.75);
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
