@@ -1774,7 +1774,7 @@ private:
         return true;
     }
 
-    // LED 优先级：手动 MCP 色 > 通知琥珀(呼吸) > 情绪色 > 状态色(听=蓝/说=绿/连接=暗蓝) > 待机暖橙
+    // LED 优先级：手动 MCP 色 > 通知琥珀(呼吸) > 情绪色 > 状态色(听=蓝/说=绿/连接=暗蓝) > 待机熄灭
     void RefreshLeds() {
         if (!py32_dev_) return;
         if (asleep_) {
@@ -1798,7 +1798,8 @@ private:
             case kDeviceStateListening:  ApplyLedColor(0, 110, 255); break;  // 蓝
             case kDeviceStateSpeaking:   ApplyLedColor(0, 170, 70);  break;  // 绿
             case kDeviceStateConnecting: ApplyLedColor(0, 50, 140);  break;  // 暗蓝
-            default:                     ApplyLedColor(60, 35, 10);  break;  // 待机暖橙
+            // 待机熄灭：橙色系只留给通知琥珀，避免静态暖橙被误读成"有提示挂着"
+            default:                     ApplyLedColor(0, 0, 0);    break;
         }
     }
 
