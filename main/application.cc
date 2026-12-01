@@ -53,6 +53,10 @@ Application::~Application() {
         esp_timer_stop(clock_timer_handle_);
         esp_timer_delete(clock_timer_handle_);
     }
+    if (notify_badge_timer_ != nullptr) {
+        esp_timer_stop(notify_badge_timer_);
+        esp_timer_delete(notify_badge_timer_);
+    }
     vEventGroupDelete(event_group_);
 }
 
@@ -100,6 +104,15 @@ void Application::Initialize() {
 
     // Start the clock timer to update the status bar
     esp_timer_start_periodic(clock_timer_handle_, 1000000);
+
+    esp_timer_create_args_t badge_timer_args = {
+        .callback = NotifyBadgeTimeoutCallback,
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "notify_badge",
+        .skip_unhandled_events = true,
+    };
+    esp_timer_create(&badge_timer_args, &notify_badge_timer_);
 
     // Add MCP common tools (only once during initialization)
     auto& mcp_server = McpServer::GetInstance();
@@ -1018,12 +1031,6 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
-            // 聆听中注入的通知：会话挂断后回到这里，重建唤醒会话把通知送达
-            if (!pending_notification_text_.empty()) {
-                std::string text = std::move(pending_notification_text_);
-                pending_notification_text_.clear();
-                BeginWakeWordInvoke(text);
-            }
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1323,42 +1330,26 @@ bool Application::SendUserText(const std::string& text) {
     return false;
 }
 
-bool Application::InjectNotification(const std::string& text) {
-    if (!protocol_) {
-        return false;
-    }
-    auto state = GetDeviceState();
-    if (state == kDeviceStateIdle || state == kDeviceStateNotifying) {
-        // 待机/播放服务器通知：走标准唤醒路径建立 channel
-        WakeWordInvoke(text);
-        return true;
-    }
-    if (state == kDeviceStateListening) {
-        // 聆听中直接发 detect 会被云端忽略（实测），必须挂断当前会话，
-        // 回到 idle 后再按唤醒路径重建会话并发送
-        Schedule([this, text]() {
-            auto state = GetDeviceState();
-            if (state == kDeviceStateIdle) {
-                BeginWakeWordInvoke(text);
-            } else if (state == kDeviceStateListening) {
-                pending_notification_text_ = text;
-                if (protocol_ && protocol_->IsAudioChannelOpened()) {
-                    protocol_->CloseAudioChannel();
-                } else {
-                    SetDeviceState(kDeviceStateIdle);
-                }
-            } else {
-                // 调度间隙状态可能翻到 speaking（云端恰好开始播报上一轮
-                // 回答）：Speaking 不可打断，暂存到回到 idle 再送达，不丢。
-                pending_notification_text_ = text;
-                ESP_LOGW(TAG, "InjectNotification deferred: state changed to %s",
-                         DeviceStateMachine::GetStateName(state));
+void Application::SetNotifyBadge(bool on) {
+    Schedule([this, on]() {
+        notify_badge_on_ = on;
+        if (auto display = Board::GetInstance().GetDisplay()) {
+            display->SetNotifyBadge(on);
+        }
+        if (notify_badge_timer_ != nullptr) {
+            esp_timer_stop(notify_badge_timer_);
+            if (on) {
+                // 兜底：30 分钟无人询问自动熄灭
+                esp_timer_start_once(notify_badge_timer_, 30ULL * 60 * 1000000);
             }
-        });
-        return true;
-    }
-    // Speaking/Connecting/Activating/Upgrading/WifiConfiguring：交给调用方回 409 重试
-    return false;
+        }
+        ESP_LOGI(TAG, "NotifyBadge %s", on ? "on" : "off");
+    });
+}
+
+void Application::NotifyBadgeTimeoutCallback(void* arg) {
+    auto* app = static_cast<Application*>(arg);
+    app->SetNotifyBadge(false);
 }
 
 bool Application::CanEnterSleepMode() {
