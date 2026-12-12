@@ -4,6 +4,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define CGTN_RETRY_DELAY_LEVELS 5
 
 typedef enum {
@@ -53,3 +57,7 @@ cgtn_player_step_t cgtn_player_handle(cgtn_player_t* p, cgtn_event_t ev);
 
 // 第 attempts 次连续失败后的退避(1s/2s/4s/8s/15s,封顶 15s)。
 uint32_t cgtn_player_backoff_ms(uint8_t attempts);
+
+#ifdef __cplusplus
+}
+#endif

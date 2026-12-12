@@ -45,7 +45,7 @@ python3 scripts/build.py m5stack/core-s3
 **Files:**
 - Create: `tests/radio/`（6 个从 folo-cgtn 复制的测试 + 1 个自写频道表测试）
 - Create: `scripts/test_radio_host.sh`
-- Create: `main/audio/radio/cgtn_hls.{c,h}` / `cgtn_ts.{c,h}` / `cgtn_adts.{c,h}` / `cgtn_mp3.{c,h}` / `cgtn_player.{c,h}`（原样复制）
+- Create: `main/audio/radio/cgtn_hls.{c,h}` / `cgtn_ts.{c,h}` / `cgtn_adts.{c,h}` / `cgtn_mp3.{c,h}` / `cgtn_player.{c,h}`（原样复制（仅为 C++ 调用方补 extern "C" 声明保护））
 - Create: `main/audio/radio/cgtn_channels.{c,h}`（改编：加 `key` 字段与 `radio_channel_index`）
 - Modify: `main/CMakeLists.txt`（SOURCES 加 6 个 .c；INCLUDE_DIRS 加 `audio/radio`）
 

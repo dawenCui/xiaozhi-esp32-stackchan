@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct cgtn_adts cgtn_adts_t;
 
 // 每切出一个完整 ADTS 帧回调一次;frame 仅在回调期间有效。
@@ -18,3 +22,7 @@ void cgtn_adts_delete(cgtn_adts_t* a);
 // 喂入任意长度字节流;返回 false 表示内存分配失败。
 bool cgtn_adts_feed(cgtn_adts_t* a, const uint8_t* data, size_t len, cgtn_adts_frame_cb_t cb,
                     void* arg);
+
+#ifdef __cplusplus
+}
+#endif

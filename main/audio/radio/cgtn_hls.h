@@ -8,6 +8,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define CGTN_HLS_MAX_SEGMENTS 8
 #define CGTN_HLS_URI_MAX 384
 // 拉取播放列表时的保守上限;真实列表约 1KB,留足余量。
@@ -53,3 +57,7 @@ typedef struct {
 
 // 根据"上一片序号"和(可能刚刷新的)列表决定下一片。
 cgtn_hls_next_t cgtn_hls_next(const cgtn_hls_playlist_t* pl, bool has_last, uint64_t last_seq);
+
+#ifdef __cplusplus
+}
+#endif

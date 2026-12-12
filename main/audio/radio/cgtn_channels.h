@@ -3,6 +3,10 @@
 
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     CGTN_FMT_HLS_TS_AAC = 0,  // HLS 分片 + MPEG-TS + ADTS AAC（CGTN）
     CGTN_FMT_HLS_ADTS,        // HLS 分片直接是 ADTS AAC，可带 ID3 前缀（当前无频道使用）
@@ -22,3 +26,7 @@ extern const size_t CGTN_CHANNEL_COUNT;
 
 // key → 频道下标；未知 key 返回 -1。
 int radio_channel_index(const char* key);
+
+#ifdef __cplusplus
+}
+#endif
