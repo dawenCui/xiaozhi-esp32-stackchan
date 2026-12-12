@@ -1392,6 +1392,23 @@ public:
         WriteReg(0x95, 33 - 5);
     }
 
+    bool Probe() {
+        uint8_t value;
+        return ReadRegs(0x01, &value, 1) == ESP_OK;
+    }
+
+    bool TryGetBatteryStatus(int &level, bool &charging, bool &discharging) {
+        uint8_t status;
+        uint8_t soc;
+        if (ReadRegs(0x01, &status, 1) != ESP_OK) return false;
+        if (ReadRegs(0xA4, &soc, 1) != ESP_OK) return false;
+        const int direction = (status & 0b01100000) >> 5;
+        charging = (direction == 1);
+        discharging = (direction == 2);
+        level = soc;
+        return true;
+    }
+
     void SetBrightness(uint8_t brightness) {
         brightness = ((brightness + 641) >> 5);
         WriteReg(0x99, brightness);
@@ -1490,7 +1507,7 @@ public:
 class M5StackCoreS3Board : public WifiBoard {
 private:
     i2c_master_bus_handle_t i2c_bus_;
-    Pmic* pmic_;
+    Pmic* pmic_ = nullptr;
     Aw9523* aw9523_;
     Ft6336* ft6336_;
     LcdDisplay* display_;
@@ -2145,7 +2162,9 @@ private:
         power_save_timer_->OnEnterSleepMode([this]() {
             asleep_ = true;
             GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(10);
+            if (auto *backlight = GetBacklight()) {
+                backlight->SetBrightness(10);
+            }
             servo_.PauseScan();
             if (py32_dev_) {
                 uint16_t off[12] = {};
@@ -2155,7 +2174,9 @@ private:
         power_save_timer_->OnExitSleepMode([this]() {
             asleep_ = false;
             GetDisplay()->SetPowerSaveMode(false);
-            GetBacklight()->RestoreBrightness();
+            if (auto *backlight = GetBacklight()) {
+                backlight->RestoreBrightness();
+            }
             servo_.ResumeScan();
             RefreshLeds();
         });
@@ -2204,7 +2225,25 @@ private:
 
     void InitializeAxp2101() {
         ESP_LOGI(TAG, "Init AXP2101");
+        esp_err_t probe_err = ESP_FAIL;
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            probe_err = i2c_master_probe(i2c_bus_, 0x34, 100);
+            if (probe_err == ESP_OK) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (probe_err != ESP_OK) {
+            ESP_LOGW(TAG, "AXP2101 探测失败,本次启动跳过 PMIC");
+            pmic_ = nullptr;
+            return;
+        }
         pmic_ = new Pmic(i2c_bus_, 0x34);
+        if (!pmic_->Probe()) {
+            delete pmic_;
+            pmic_ = nullptr;
+            ESP_LOGW(TAG, "AXP2101 读写异常,本次启动跳过 PMIC");
+        }
     }
 
     void InitializeAw9523() {
@@ -2710,7 +2749,9 @@ public:
         esp_timer_create(&radio_args, &radio_timer);
         esp_timer_start_once(radio_timer, 10000000);  // 10 秒后启动
 
-        GetBacklight()->RestoreBrightness();
+        if (auto *backlight = GetBacklight()) {
+            backlight->RestoreBrightness();
+        }
     }
 
     virtual AudioCodec* GetAudioCodec() override {
@@ -2743,10 +2784,8 @@ public:
     }
 
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
-        charging = pmic_->IsCharging();
-        discharging = pmic_->IsDischarging();
-        level = pmic_->GetBatteryLevel();
-        return true;
+        if (pmic_ == nullptr) return false;
+        return pmic_->TryGetBatteryStatus(level, charging, discharging);
     }
 
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
@@ -2757,6 +2796,7 @@ public:
     }
 
     virtual Backlight *GetBacklight() override {
+        if (pmic_ == nullptr) return nullptr;
         static CustomBacklight backlight(pmic_);
         return &backlight;
     }
