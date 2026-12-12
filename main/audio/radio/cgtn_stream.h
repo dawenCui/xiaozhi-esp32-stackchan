@@ -28,6 +28,10 @@ typedef void (*radio_fail_notify_t)(radio_fail_kind_t kind);
 // 首帧成功交给出口时调用一次；在 audio 任务上下文，禁止阻塞。
 typedef void (*radio_playing_t)(void);
 
+// 回调可能运行在 audio/fetch worker 或调用 radio_stream_start 的任务中；
+// 回调内禁止调用 radio_stream_stop/radio_stream_start（会自等 ack 或误删自身）。
+// 流失败后 worker 不自行回收：门面必须先 radio_stream_stop() 再重连。
+
 // 一次性初始化（建 20KB 流缓冲与信号量）。可重复调用，仅更新回调。
 esp_err_t radio_stream_init(radio_pcm_sink_t sink, radio_fail_notify_t fail,
                             radio_playing_t playing);
