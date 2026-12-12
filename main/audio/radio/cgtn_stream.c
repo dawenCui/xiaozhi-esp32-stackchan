@@ -29,6 +29,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
@@ -69,10 +70,17 @@ typedef struct {
 } fetch_ctx_t;
 
 static StreamBufferHandle_t s_buf;
-// 拉流 I/O 缓冲放静态区:fetch 任务栈只有 6KB,HTTP/TCP 调用链较深,
-// 2KB 级栈缓冲曾在真机上触发栈溢出(溢出还会踩坏相邻堆块)。
-// 同一时刻只有一个拉流任务,静态复用安全。
-static uint8_t s_io_buf[2048];  // HLS 下载 / ICY 读取
+// 拉流工作区整体迁到 PSRAM(radio_stream_init 里 heap_caps_malloc 一次),
+// boot 期不再占内部 SRAM。I/O 缓冲仍不能放任务栈:fetch 任务栈只有 6KB,
+// HTTP/TCP 调用链较深,2KB 级栈缓冲曾在真机上触发栈溢出(溢出还会踩坏
+// 相邻堆块)。同一时刻只有一个拉流任务,工作区复用安全。
+typedef struct {
+    uint8_t io[2048];                      // HLS 下载 / ICY 读取的 I/O 缓冲
+    char pl[4096];                         // 播放列表文本
+    cgtn_hls_playlist_t playlist;          // 解析后的分片列表
+    char seg_url[CGTN_HLS_URI_MAX + 128];  // 拼接后的分片 URL
+} radio_ws_t;
+static radio_ws_t* s_ws;
 static SemaphoreHandle_t s_ack_fetch;
 static SemaphoreHandle_t s_ack_audio;
 static SemaphoreHandle_t s_dec_ready;
@@ -90,11 +98,6 @@ static uint8_t s_channel;
 static radio_pcm_sink_t s_sink;
 static radio_fail_notify_t s_fail_cb;
 static radio_playing_t s_playing_cb;
-
-// 拉流任务独占的静态缓冲(同一时刻只有一个拉流任务)。
-static char s_plbuf[4096];
-static cgtn_hls_playlist_t s_playlist;
-static char s_seg_url[CGTN_HLS_URI_MAX + 128];
 
 // ---------------------------------------------------------------------------
 // 事件出口：起播/失败经回调交给 radio_broadcast.cc 的状态机
@@ -166,8 +169,8 @@ static bool playlist_fetch_once(esp_http_client_handle_t client, const char *url
     }
     size_t got = 0;
     int n = 0;
-    while (got < sizeof(s_plbuf)) {
-        n = esp_http_client_read(client, s_plbuf + got, (int)(sizeof(s_plbuf) - got));
+    while (got < sizeof(s_ws->pl)) {
+        n = esp_http_client_read(client, s_ws->pl + got, (int)(sizeof(s_ws->pl) - got));
         if (n < 0) break;
         if (n == 0) break;
         got += (size_t)n;
@@ -176,7 +179,7 @@ static bool playlist_fetch_once(esp_http_client_handle_t client, const char *url
         esp_http_client_close(client);
         return false;
     }
-    return cgtn_hls_parse(s_plbuf, got, &s_playlist) == CGTN_HLS_OK;
+    return cgtn_hls_parse(s_ws->pl, got, &s_ws->playlist) == CGTN_HLS_OK;
 }
 
 static void log_heap(const char *when) {
@@ -236,7 +239,7 @@ static int segment_download_once(esp_http_client_handle_t client, const char *ur
             esp_http_client_close(client);
             return 2;
         }
-        int n = esp_http_client_read(client, (char *)s_io_buf, (int)sizeof(s_io_buf));
+        int n = esp_http_client_read(client, (char *)s_ws->io, (int)sizeof(s_ws->io));
         if (n < 0) {
             esp_http_client_close(client);
             return 1;
@@ -262,7 +265,7 @@ static int segment_download_once(esp_http_client_handle_t client, const char *ur
                 esp_http_client_close(client);
                 return 2;
             }
-            off += xStreamBufferSend(s_buf, s_io_buf + off, (size_t)n - off,
+            off += xStreamBufferSend(s_buf, s_ws->io + off, (size_t)n - off,
                                      pdMS_TO_TICKS(1000));
         }
     }
@@ -324,12 +327,12 @@ static void fetch_hls(const fetch_ctx_t *ctx) {
         ok = false;
         post_msg(MSG_EVT_FETCH_FAIL, 0, ctx->gen);
     } else {
-        const cgtn_hls_next_t start = cgtn_hls_next(&s_playlist, false, 0);
+        const cgtn_hls_next_t start = cgtn_hls_next(&s_ws->playlist, false, 0);
         index = start.index;
         have_next = true;
         ESP_LOGI(TAG, "开流: %s, %u 个分片,从序 %llu 起播", channel->name,
-                 (unsigned)s_playlist.count,
-                 (unsigned long long)cgtn_hls_seg_seq(&s_playlist, index));
+                 (unsigned)s_ws->playlist.count,
+                 (unsigned long long)cgtn_hls_seg_seq(&s_ws->playlist, index));
         log_heap("开流");
     }
 
@@ -355,13 +358,13 @@ static void fetch_hls(const fetch_ctx_t *ctx) {
                     post_msg(MSG_EVT_FETCH_FAIL, 0, ctx->gen);
                     break;
                 }
-                const cgtn_hls_next_t n = cgtn_hls_next(&s_playlist, true, last_seq);
+                const cgtn_hls_next_t n = cgtn_hls_next(&s_ws->playlist, true, last_seq);
                 if (n.action == CGTN_HLS_NEXT_PLAY) {
                     have_next = true;
                     index = n.index;
                 } else if (n.action == CGTN_HLS_NEXT_JUMP) {
                     ESP_LOGW(TAG, "落后于直播窗口,跳到序 %llu",
-                             (unsigned long long)cgtn_hls_seg_seq(&s_playlist, n.index));
+                             (unsigned long long)cgtn_hls_seg_seq(&s_ws->playlist, n.index));
                     have_next = true;
                     index = n.index;
                 }
@@ -369,8 +372,8 @@ static void fetch_hls(const fetch_ctx_t *ctx) {
             if (!ok || !s_run) break;
         }
 
-        if (!cgtn_hls_resolve_uri(channel->url, s_playlist.uris[index],
-                                  s_seg_url, sizeof(s_seg_url))) {
+        if (!cgtn_hls_resolve_uri(channel->url, s_ws->playlist.uris[index],
+                                  s_ws->seg_url, sizeof(s_ws->seg_url))) {
             ESP_LOGE(TAG, "分片 URL 拼接失败");
             post_msg(MSG_EVT_FETCH_FAIL, 0, ctx->gen);
             break;
@@ -378,11 +381,11 @@ static void fetch_hls(const fetch_ctx_t *ctx) {
         size_t seg_bytes = 0;
         bool complete = false;
         const int64_t seg_t0 = esp_timer_get_time();
-        const int res = segment_download(&client, s_seg_url, &seg_bytes,
+        const int res = segment_download(&client, s_ws->seg_url, &seg_bytes,
                                          expect_bps, &complete);
         if (res == 2 || !s_run) break;
         if (res == 1) {
-            ESP_LOGW(TAG, "分片下载失败: %s", s_seg_url);
+            ESP_LOGW(TAG, "分片下载失败: %s", s_ws->seg_url);
             log_heap("分片失败");
             post_msg(MSG_EVT_FETCH_FAIL, 0, ctx->gen);
             break;
@@ -390,19 +393,19 @@ static void fetch_hls(const fetch_ctx_t *ctx) {
         ESP_LOGI(TAG, "分片 %u B / %lld ms%s", (unsigned)seg_bytes,
                  (long long)((esp_timer_get_time() - seg_t0) / 1000),
                  complete ? "" : "(截断)");
-        if (complete && s_playlist.target_duration_s > 0) {
-            expect_bps = seg_bytes / (size_t)s_playlist.target_duration_s;
+        if (complete && s_ws->playlist.target_duration_s > 0) {
+            expect_bps = seg_bytes / (size_t)s_ws->playlist.target_duration_s;
             if (expect_bps < 4 * 1024) expect_bps = 4 * 1024;
         }
 
-        last_seq = cgtn_hls_seg_seq(&s_playlist, index);
+        last_seq = cgtn_hls_seg_seq(&s_ws->playlist, index);
         has_last = true;
-        const cgtn_hls_next_t n = cgtn_hls_next(&s_playlist, has_last, last_seq);
+        const cgtn_hls_next_t n = cgtn_hls_next(&s_ws->playlist, has_last, last_seq);
         if (n.action == CGTN_HLS_NEXT_PLAY) {
             index = n.index;
         } else if (n.action == CGTN_HLS_NEXT_JUMP) {
             ESP_LOGW(TAG, "窗口已滑动,跳过到序 %llu",
-                     (unsigned long long)cgtn_hls_seg_seq(&s_playlist, n.index));
+                     (unsigned long long)cgtn_hls_seg_seq(&s_ws->playlist, n.index));
             index = n.index;
         } else {
             have_next = false;
@@ -440,7 +443,7 @@ static void fetch_icy(const fetch_ctx_t *ctx) {
     // 元数据剥离缓冲按需分配:目标台均未启用 metadata,不为罕见路径常驻 2KB。
     uint8_t *meta_buf = NULL;
     if (metaint > 0) {
-        meta_buf = malloc(sizeof(s_io_buf));
+        meta_buf = malloc(sizeof(s_ws->io));
         if (!meta_buf) {
             ESP_LOGE(TAG, "ICY 元数据缓冲分配失败");
             esp_http_client_close(client);
@@ -457,7 +460,7 @@ static void fetch_icy(const fetch_ctx_t *ctx) {
     int64_t wd_t0 = esp_timer_get_time();
     size_t wd_bytes = 0;
     while (s_run) {
-        const int n = esp_http_client_read(client, (char *)s_io_buf, (int)sizeof(s_io_buf));
+        const int n = esp_http_client_read(client, (char *)s_ws->io, (int)sizeof(s_ws->io));
         if (n < 0) {
             ESP_LOGW(TAG, "ICY 读取失败");
             post_msg(MSG_EVT_FETCH_FAIL, 0, ctx->gen);
@@ -480,7 +483,7 @@ static void fetch_icy(const fetch_ctx_t *ctx) {
             wd_t0 = now;
             wd_bytes = 0;
         }
-        const uint8_t *audio = s_io_buf;
+        const uint8_t *audio = s_ws->io;
         size_t send_len = (size_t)n;
         if (metaint > 0) {
             send_len = 0;
@@ -490,12 +493,12 @@ static void fetch_icy(const fetch_ctx_t *ctx) {
                     continue;
                 }
                 if (meta_len_pending) {
-                    meta_left = (size_t)s_io_buf[i] * 16u;
+                    meta_left = (size_t)s_ws->io[i] * 16u;
                     meta_len_pending = false;
                     if (meta_left == 0) audio_left = (size_t)metaint;
                     continue;
                 }
-                meta_buf[send_len++] = s_io_buf[i];
+                meta_buf[send_len++] = s_ws->io[i];
                 if (--audio_left == 0) meta_len_pending = true;
             }
             audio = meta_buf;
@@ -852,10 +855,25 @@ esp_err_t radio_stream_init(radio_pcm_sink_t sink, radio_fail_notify_t fail,
     s_fail_cb = fail;
     s_playing_cb = playing;
     if (s_buf != nullptr) return ESP_OK;
+    if (s_ws == nullptr) {
+        s_ws = heap_caps_malloc(sizeof(radio_ws_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_ws == nullptr) {
+            ESP_LOGW(TAG, "工作区 PSRAM 分配失败,回退内部 RAM");
+            s_ws = heap_caps_malloc(sizeof(radio_ws_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+    }
+    if (s_ws == nullptr) {
+        ESP_LOGE(TAG, "电台引擎资源创建失败");
+        return ESP_ERR_NO_MEM;
+    }
     s_ack_fetch = xSemaphoreCreateBinary();
     s_ack_audio = xSemaphoreCreateBinary();
     s_dec_ready = xSemaphoreCreateBinary();
-    s_buf = xStreamBufferCreate(CGTN_STREAM_BUF_BYTES, 1024);
+    s_buf = xStreamBufferCreateWithCaps(CGTN_STREAM_BUF_BYTES, 1024, MALLOC_CAP_SPIRAM);
+    if (s_buf == nullptr) {
+        ESP_LOGW(TAG, "流缓冲 PSRAM 分配失败,回退内部 RAM");
+        s_buf = xStreamBufferCreate(CGTN_STREAM_BUF_BYTES, 1024);
+    }
     if (!s_ack_fetch || !s_ack_audio || !s_dec_ready || !s_buf) {
         ESP_LOGE(TAG, "电台引擎资源创建失败");
         return ESP_ERR_NO_MEM;
