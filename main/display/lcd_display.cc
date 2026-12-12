@@ -1180,6 +1180,7 @@ void LcdDisplay::ShowRadioChannel(const std::string& tag) {
     if (radio_label_ == nullptr) {
         return;
     }
+    status_restore_suppressed_ = true;
     lv_label_set_text(radio_label_, tag.c_str());
     lv_obj_remove_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
     // 台名占用居中位，暂时让出状态文案（停止时恢复）
@@ -1193,6 +1194,7 @@ void LcdDisplay::HideRadioChannel() {
     if (radio_label_ == nullptr) {
         return;
     }
+    status_restore_suppressed_ = false;
     lv_obj_add_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
     if (status_label_ != nullptr) {
         lv_obj_remove_flag(status_label_, LV_OBJ_FLAG_HIDDEN);

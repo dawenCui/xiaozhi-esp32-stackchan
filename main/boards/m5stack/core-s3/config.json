@@ -15,7 +15,9 @@
                 "CONFIG_WAKE_WORD_DETECTION_IN_LISTENING=y",
                 "CONFIG_CAMERA_GC0308=y",
                 "CONFIG_CAMERA_GC0308_AUTO_DETECT_DVP_INTERFACE_SENSOR=y",
-                "CONFIG_CAMERA_GC0308_DVP_YUV422_320X240_20FPS=y"
+                "CONFIG_CAMERA_GC0308_DVP_YUV422_320X240_20FPS=y",
+                "CONFIG_AUDIO_DECODER_MP3_SUPPORT=y",
+                "CONFIG_AUDIO_DECODER_AAC_SUPPORT=y"
             ]
         }
     ]

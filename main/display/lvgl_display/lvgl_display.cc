@@ -26,7 +26,9 @@ LvglDisplay::LvglDisplay() {
                 LvglDisplay* display = static_cast<LvglDisplay*>(arg);
                 DisplayLockGuard lock(display);
                 lv_obj_add_flag(display->notification_label_, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_remove_flag(display->status_label_, LV_OBJ_FLAG_HIDDEN);
+                if (!display->status_restore_suppressed_) {
+                    lv_obj_remove_flag(display->status_label_, LV_OBJ_FLAG_HIDDEN);
+                }
             },
         .arg = this,
         .dispatch_method = ESP_TIMER_TASK,
@@ -158,7 +160,9 @@ void LvglDisplay::SetStatus(const char* status) {
         return;
     }
     lv_label_set_text(status_label_, status);
-    lv_obj_remove_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    if (!status_restore_suppressed_) {
+        lv_obj_remove_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
     last_status_update_time_ = std::chrono::system_clock::now();

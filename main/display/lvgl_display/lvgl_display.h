@@ -48,10 +48,11 @@ protected:
     const char* battery_icon_ = nullptr;
     const char* network_icon_ = nullptr;
     bool muted_ = false;
+    bool status_restore_suppressed_ = false;  // 电台台名占用状态栏居中位时抑制状态文案恢复
 
     std::chrono::system_clock::time_point last_status_update_time_;
     esp_timer_handle_t notification_timer_ = nullptr;
-    int last_displayed_clock_min_ = -1;   // -1 forces update on first idle tick
+    int last_displayed_clock_min_ = -1;  // -1 forces update on first idle tick
     std::unique_ptr<DynamicGlyphCache> dynamic_glyph_cache_;
 
     friend class DisplayLockGuard;

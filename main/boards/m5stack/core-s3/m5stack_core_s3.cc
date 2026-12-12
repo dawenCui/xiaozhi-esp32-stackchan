@@ -8,6 +8,8 @@
 #include "axp2101.h"
 #include "mcp_server.h"
 #include "radio_stream_receiver.h"
+#include "audio/radio/radio_broadcast.h"
+#include "audio/radio/cgtn_channels.h"
 
 #include <esp_log.h>
 #include <esp_heap_caps.h>
@@ -1214,6 +1216,7 @@ public:
         DisplayLockGuard lock(this);
         HideEmojiBoxLocked();
         if (!avatar_.IsReady()) return;
+        if (radio_mode_) return;  // 电台模式独占表情，停止时由 StopRadio 恢复
         avatar_.SetExpression(shizhou_avatar::MapEmotion(emotion));
         avatar_.SetOverlay(shizhou_avatar::OverlayFor(emotion));
         if (emotion && strcmp(emotion, "sleepy") == 0) {
@@ -1525,6 +1528,9 @@ private:
     bool servo_ok_ = false;
     bool low_batt_warned_ = false;
     std::unique_ptr<RadioStreamReceiver> radio_receiver_;
+    std::unique_ptr<RadioBroadcast> radio_broadcast_;
+    int pending_radio_channel_ = -1;
+    bool radio_active_ = false;
 
     void InitializeBmi270() {
         // BMI270 实际在 0x69（不是 SDK 默认的 0x68），自己用 IDF i2c API + 底层 bmi270_init 绕过硬编码
@@ -1806,6 +1812,7 @@ private:
 
     // LED 优先级：手动 MCP 色 > 通知琥珀(呼吸) > 情绪色 > 状态色(听=蓝/说=绿/连接=暗蓝) > 待机熄灭
     void RefreshLeds() {
+        MaybeStartPendingRadio();
         if (!py32_dev_) return;
         if (asleep_) {
             // 睡眠中灯环保持熄灭：睡眠入口会 SetEmotion("sleepy")，若不拦截，
@@ -1964,6 +1971,11 @@ private:
                         // 在屏幕上显示退出提示
                         display_->SetChatMessage("system", "已退出电台模式");
                     }
+                    if (radio_active_) {
+                        ESP_LOGI(TAG, "Radio broadcast interrupted by touch");
+                        StopRadio("touch");
+                        display_->SetChatMessage("system", "已退出电台模式");
+                    }
 
                     SendUserMessage(msg);
                     last_touch_time = now;
@@ -2054,6 +2066,77 @@ private:
                 ESP_LOGI(TAG, "MCP head pose: %s", s.c_str());
                 return true;
             });
+    }
+
+    void RegisterRadioMcpTools() {
+        auto& mcp = McpServer::GetInstance();
+        mcp.AddTool("self.radio.play",
+            "Play an international radio broadcast on the speaker. Call only when the user "
+            "explicitly asks to listen to a radio station or broadcast. Channels: "
+            "cgtn (CGTN English AM 846), rnz (RNZ Pacific, New Zealand), "
+            "bbc (BBC World Service), npr (NPR News, US).",
+            PropertyList({Property("channel", kPropertyTypeString)}),
+            [this](const PropertyList& p) -> ReturnValue {
+                auto key = p["channel"].value<std::string>();
+                int idx = radio_channel_index(key.c_str());
+                if (idx < 0) {
+                    ESP_LOGW(TAG, "MCP radio.play unknown channel: %s", key.c_str());
+                    return std::string("{\"ok\":false,\"error\":\"unknown channel\"}");
+                }
+                pending_radio_channel_ = idx;
+                ESP_LOGI(TAG, "MCP radio.play pending: %s", key.c_str());
+                MaybeStartPendingRadio();
+                const std::string status = radio_active_ ? "playing" : "scheduled";
+                return std::string("{\"ok\":true,\"channel\":\"") + key +
+                       "\",\"status\":\"" + status + "\"}";
+            });
+    }
+
+    void MaybeStartPendingRadio() {
+        if (pending_radio_channel_ < 0) return;
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
+        const int channel = pending_radio_channel_;
+        pending_radio_channel_ = -1;
+        StartRadio(channel);
+    }
+
+    void StartRadio(int channel) {
+        if (radio_active_) return;
+        auto& app = Application::GetInstance();
+        app.GetAudioService().ClearDecodeQueue();
+        app.GetAudioService().EnableOutput(true);
+        app.GetAudioService().EnableVoiceProcessing(false);
+        app.GetAudioService().EnableWakeWordDetection(false);
+        radio_active_ = true;
+        if (!radio_broadcast_ || !radio_broadcast_->Start(channel)) {
+            ESP_LOGE(TAG, "Radio start failed: channel=%d", channel);
+            StopRadio("start_failed");
+            if (display_) display_->SetChatMessage("system", "广播起播失败");
+            return;
+        }
+        if (display_) {
+            static_cast<M5StackAvatarDisplay*>(display_)->SetRadioFace(true);
+            display_->ShowRadioChannel(CGTN_CHANNELS[channel].tag);
+        }
+        RefreshLeds();
+        ESP_LOGI(TAG, "Radio started: %s", CGTN_CHANNELS[channel].tag);
+    }
+
+    void StopRadio(const char* reason) {
+        if (!radio_active_) return;
+        radio_active_ = false;
+        if (radio_broadcast_) radio_broadcast_->Stop();
+        auto& app = Application::GetInstance();
+        app.GetAudioService().ClearDecodeQueue();
+        app.GetAudioService().EnableVoiceProcessing(true);
+        app.GetAudioService().EnableWakeWordDetection(true);
+        if (display_) {
+            static_cast<M5StackAvatarDisplay*>(display_)->SetRadioFace(false);
+            display_->HideRadioChannel();
+            if (!last_emotion_.empty()) display_->SetEmotion(last_emotion_.c_str());
+        }
+        RefreshLeds();
+        ESP_LOGI(TAG, "Radio stopped (%s)", reason);
     }
 
     void InitializePowerSaveTimer() {
@@ -2282,6 +2365,11 @@ private:
                 // 在屏幕上显示退出提示
                 display_->SetChatMessage("system", "已退出电台模式");
             }
+            if (radio_active_) {
+                ESP_LOGI(TAG, "Radio broadcast interrupted by touch");
+                StopRadio("touch");
+                display_->SetChatMessage("system", "已退出电台模式");
+            }
             app.ToggleChatState();
         }
 
@@ -2317,6 +2405,11 @@ private:
                         // 清空音频解码队列，立即停止播放
                         app.GetAudioService().ClearDecodeQueue();
                         // 在屏幕上显示退出提示
+                        display_->SetChatMessage("system", "已退出电台模式");
+                    }
+                    if (radio_active_) {
+                        ESP_LOGI(TAG, "Radio broadcast interrupted by touch");
+                        StopRadio("touch");
                         display_->SetChatMessage("system", "已退出电台模式");
                     }
                     
@@ -2524,6 +2617,8 @@ public:
         InitializeBmi270();
         InitializeSi12T();
         InitializeMorningGreeting();
+        radio_broadcast_ = std::make_unique<RadioBroadcast>();
+        RegisterRadioMcpTools();
 
         esp_timer_create_args_t status_args = {};
         status_args.callback = [](void* arg) {
