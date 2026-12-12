@@ -4,6 +4,12 @@ set(SOURCES "audio/audio_codec.cc"
             "audio/audio_service.cc"
             "audio/demuxer/ogg_demuxer.cc"
             "audio/radio_stream_receiver.cc"
+            "audio/radio/cgtn_hls.c"
+            "audio/radio/cgtn_ts.c"
+            "audio/radio/cgtn_adts.c"
+            "audio/radio/cgtn_mp3.c"
+            "audio/radio/cgtn_player.c"
+            "audio/radio/cgtn_channels.c"
             "notify/notify_player.cc"
             "audio/codecs/no_audio_codec.cc"
             "audio/codecs/box_audio_codec.cc"
@@ -44,7 +50,7 @@ set(SOURCES "audio/audio_codec.cc"
             "main.cc"
             )
 
-set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg" "audio" "audio/demuxer" "protocols")
+set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg" "audio" "audio/radio" "audio/demuxer" "protocols")
 
 # Add board common files
 list(APPEND SOURCES
