@@ -10,6 +10,7 @@ set(SOURCES "audio/audio_codec.cc"
             "audio/radio/cgtn_mp3.c"
             "audio/radio/cgtn_player.c"
             "audio/radio/cgtn_channels.c"
+            "audio/radio/cgtn_stream.c"
             "notify/notify_player.cc"
             "audio/codecs/no_audio_codec.cc"
             "audio/codecs/box_audio_codec.cc"
@@ -1118,6 +1119,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_pm
                         esp_psram
                         esp_netif
+                        esp_http_client
                         esp_eth
                         esp_driver_gpio
                         esp_driver_uart
