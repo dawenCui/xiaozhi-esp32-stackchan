@@ -245,6 +245,7 @@ PY
 | `main/boards/m5stack/core-s3/config.h`、`config.json` | P0 全部 | A1 A4、C2（引脚/采样率/相机镜像都在这里） |
 | `main/audio/**`、`cores3_audio_codec.cc` | P0 全部 | A 组 + R 组 |
 | `main/audio/radio_stream_receiver.cc` | P0 全部 | R 组 + AL 组 + S4（电台会拉低舵机电压） |
+| `main/audio/radio/**`、固件电台起播/停止路径 | P0 全部 | RB 组 + T3、AL-6 |
 | `main/protocols/**`、`main/application.*` | P0 全部 | A 组 + T2 + AL 组 |
 | `main/boards/common/esp_video.cc`、相机相关 Kconfig | P0 全部 | C 组 |
 | `sdkconfig.defaults*`、`partitions/**` | P0 全部（P0-1 必须**删掉 `sdkconfig` 重跑**） | A 组 + R 组 |
@@ -268,7 +269,7 @@ PY
 | 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
 | 静默通知提示：任务完成只亮琥珀呼吸灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`）；LED 优先级 = 手动 > 通知 > 情绪 > 听/说状态色 > 待机熄灭（待机不亮灯，橙色系只留给通知），睡眠中一律保持熄灭（`RefreshLeds`/`StartNotifyLed`/`asleep_`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6、AL-7、AL-8、AL-9、AL-10 |
-| 固件电台（MCP 触发） | RB-1..RB-8 | docs/stackchan.md#固件端网络电台mcp-触发2026-12 |
+| 固件电台（MCP 触发，`self.radio.play`） | `746e895e` | RB-1、RB-2、RB-3、RB-4、RB-5、RB-6、RB-7、RB-8、T3 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 
