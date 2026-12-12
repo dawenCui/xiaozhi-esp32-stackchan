@@ -7,6 +7,11 @@
 #include <string>
 #include <vector>
 
+enum class AudioPayloadCodec : uint8_t {
+    kOpus = 0,        // 云端 Opus（现有链路，默认）
+    kPcm24kMono = 1,  // 电台子系统直通：16-bit 单声道 24 kHz PCM
+};
+
 struct AudioStreamPacket {
     int sample_rate = 0;
     int frame_duration = 0;
@@ -14,6 +19,7 @@ struct AudioStreamPacket {
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
     std::vector<uint8_t> payload;
+    AudioPayloadCodec codec = AudioPayloadCodec::kOpus;
 };
 
 struct BinaryProtocol2 {
