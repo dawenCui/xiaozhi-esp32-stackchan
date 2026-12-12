@@ -2085,7 +2085,8 @@ private:
                 }
                 pending_radio_channel_ = idx;
                 ESP_LOGI(TAG, "MCP radio.play pending: %s", key.c_str());
-                MaybeStartPendingRadio();
+                // MCP 回调在协议任务；投递到主循环起播，避免与 Idle 分支的唤醒词门控竞态
+                Application::GetInstance().Schedule([this]() { MaybeStartPendingRadio(); });
                 const std::string status = radio_active_ ? "playing" : "scheduled";
                 return std::string("{\"ok\":true,\"channel\":\"") + key +
                        "\",\"status\":\"" + status + "\"}";
