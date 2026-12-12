@@ -2112,7 +2112,10 @@ private:
 
     void MaybeStartPendingRadio() {
         if (pending_radio_channel_ < 0) return;
-        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
+        // TTS 说完后服务器通常停在 listening(会话保持),只有会话关闭才回 idle;
+        // 起播时机取 speaking→listening 沿(= TTS 音频已播完),并兼容无 TTS 直调时停在 idle 的情况。
+        const DeviceState state = Application::GetInstance().GetDeviceState();
+        if (state != kDeviceStateIdle && state != kDeviceStateListening) return;
         const int channel = pending_radio_channel_;
         pending_radio_channel_ = -1;
         StartRadio(channel);
