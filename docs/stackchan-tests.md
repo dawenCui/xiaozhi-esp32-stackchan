@@ -102,7 +102,7 @@
 | P0-11 | MCP 工具齐全 | 抓串口 | `MCP: Add tool: self.robot.head_action`、`self.robot.set_head_pose`、`self.camera.take_photo` 三条都在 |
 | P0-12 | 人脸追踪确实被删掉了 | 抓串口 | **不得**出现任何 FaceTracker / 追踪相关日志；代码里 `grep -rn "FaceTracker" main/` 应为空 |
 | P0-13 | 联网与版本通道正常 | 抓串口 | `sta ip: 192.168.x.x`、`Ota: Current version:`、`Application: Activation done` |
-| P0-14 | 内存没有恶化 | 抓串口 | `SystemInfo: free sram:` 稳态 ≥ 60000，`minimal sram:` ≥ 25000（基线：free 75675 / min 33468） |
+| P0-14 | 内存没有恶化 | 抓串口 | `SystemInfo: free sram:` 稳态 ≥ 60000，`minimal sram:` ≥ 25000（基线：free 75675 / min 33468；2026-12-12 电台缓冲 PSRAM 化后 free 定标 ≈69.5–70.6K，min 不变） |
 
 电台握手探针（P0-10 用）：
 
@@ -184,7 +184,8 @@ PY
 - RB-1 编译与配置：IDF 6.0.3 全量编译通过；`sdkconfig` 含
   `CONFIG_AUDIO_DECODER_MP3_SUPPORT=y` / `CONFIG_AUDIO_DECODER_AAC_SUPPORT=y`。
 - RB-2 烧录 + boot 健康：开机日志 IP 192.168.3.163、`24000 Hz`、无 Guru/task_wdt/
-  ESP_ERROR_CHECK；自由 SRAM 空闲指纹 ≈74.9–75.1K。
+  ESP_ERROR_CHECK；自由 SRAM 空闲指纹 ≈69.5–70.6K（2026-12-12 电台拉流缓冲迁
+  PSRAM 后实测定标，10 轮冷启动）。
 - RB-3 起播链路（人工触发）：说"播放 BBC 广播"→ 串口依次见 `MCP radio.play pending`、
   `radio started: BBC WORLD SERVICE`、`音频参数: … -> 1 ch`、`预缓冲 … 开始解码`。
 - RB-4 四台逐一 ≥30 s（人工触发 4 次）：CGTN 需见 `TS 音频 PID`；RNZ/BBC/NPR 需见
@@ -281,7 +282,7 @@ PY
 
 ## 7. 已登记、暂不修复的缺陷
 
-### D1 — AXP2101 读超时会让设备多重启一次（2026-11-30 登记，决定暂不修）
+### D1 — AXP2101 读超时会让设备多重启一次（2026-11-30 登记，2026-12-12 已修复）
 
 - **现象**：刷完机后的第一次启动，约 7.3 秒处出现这一段，之后设备恢复正常，舵机/音频/电台全都好用，所以很容易被当成"刷机抖动"忽略：
 
@@ -306,3 +307,9 @@ PY
   ```
 
 - **重新评估的触发条件**：P0-3 的 10 轮里出现 ≥ 1 次，或实际使用中报告"没人碰它自己重启" —— 那就回来修，优先做板卡级探测（先 `ReadRegs` 探一次，失败就本轮跳过 PMIC），不动公共层。
+
+- **修复（2026-12-12，commit `0f3c3c62`，仅 `main/boards/m5stack/core-s3/m5stack_core_s3.cc`）**：
+  - 触发记录：P0-3 十轮冷启动 2/10 命中 —— boot-01 状态栏路径（`0x107 TIMEOUT` @11.3 s，栈同上方根因）与 boot-08 PMIC 构造路径（`0x108 INVALID_RESPONSE` @165 ms，`Pmic::Pmic` 内首次 `ReadReg`）。按上述触发条件启动修复。
+  - 修法：`InitializeAxp2101` 先 `i2c_master_probe(0x34)` 重试 5×100 ms 门控，探测成功才 `new Pmic` 并 `Pmic::Probe()`（`ReadRegs`）复核，失败则本次启动跳过 PMIC（NULL + `ESP_LOGW`）；电池读取改 `Pmic::TryGetBatteryStatus`（`ReadRegs` 容错，0x01 位 6:5 与 0xA4 电量语义与 `axp2101.cc` 逐位一致）；`GetBatteryLevel` 读失败返回 false（状态栏优雅跳过、下轮自愈）；`GetBacklight` 空 PMIC 返回 nullptr（与基类默认语义一致），板内 3 处调用已判空。公共层未动。
+  - 复验：同日 P0-3 重跑 10/10 干净（每轮 boot=1，无 `ESP_ERROR_CHECK failed`/`abort()`/`Guru Meditation`/`Rebooting`/`task_wdt`；free 69,499–70,595、min 33,468/33,500）；无"跳过 PMIC"警告，电池/亮度行为与修复前一致。
+  - 残留风险（接受）：`Pmic` 构造内写寄存器序列与运行期 `CustomBacklight` 写路径仍是 `ESP_ERROR_CHECK`（探测把窗口收窄数个数量级，但非彻底消除）；Aw9523/FT6336 构造仍走 `ReadReg`，同类问题未改。后续加固登记：公共层增加返回 `esp_err_t` 的容错写接口。
