@@ -2735,6 +2735,8 @@ public:
         return &ring_led_;
     }
 
+    virtual bool IsRadioActive() const override { return radio_active_; }
+
     virtual Camera* GetCamera() override {
         return camera_;
     }
