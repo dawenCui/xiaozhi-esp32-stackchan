@@ -176,6 +176,33 @@ PY
 | AL-9 `[机+人]` | 手动色优先 | 通知亮着时调 MCP `self.led.set_color`，再调 `self.led.auto` | 先立即变为手动色并停止呼吸；auto 后若通知仍在则恢复琥珀呼吸（人工确认） |
 | AL-10 `[机+人]` | 睡眠中通知 | 等设备进入睡眠（Idle 60 s 后背光变暗、灯环熄灭）→ `curl -X POST /alert` → 数秒后 `/alert/clear` | 睡眠中仍亮琥珀呼吸；clear 后灯环**保持熄灭**（人工确认；不得出现暗蓝紫 (10,5,30)——那是 `sleepy` 情绪色被误点亮的老 bug）；唤醒后恢复正常灯色 |
 
+### RB 组：固件端网络电台（MCP 触发）
+
+总规则：起播需人工说一句触发语（云端 LLM 调 `self.radio.play`）；停止只能摸头/触屏
+（播放中唤醒词关闭）。机器项看串口/接口，人眼人耳项单独发用户。
+
+- RB-1 编译与配置：IDF 6.0.3 全量编译通过；`sdkconfig` 含
+  `CONFIG_AUDIO_DECODER_MP3_SUPPORT=y` / `CONFIG_AUDIO_DECODER_AAC_SUPPORT=y`。
+- RB-2 烧录 + boot 健康：开机日志 IP 192.168.3.163、`24000 Hz`、无 Guru/task_wdt/
+  ESP_ERROR_CHECK；自由 SRAM 空闲指纹 ≈74.9–75.1K。
+- RB-3 起播链路（人工触发）：说"播放 BBC 广播"→ 串口依次见 `MCP radio.play pending`、
+  `radio started: BBC WORLD SERVICE`、`音频参数: … -> 1 ch`、`预缓冲 … 开始解码`。
+- RB-4 四台逐一 ≥30 s（人工触发 4 次）：CGTN 需见 `TS 音频 PID`；RNZ/BBC/NPR 需见
+  预缓冲与解码日志；全程 0 错误行。
+- RB-5 摸头打断（人工配合）：播放中摸头 → `Radio stopped (touch)` + 语音恢复
+  （再说"你好小智"能唤醒）。
+- RB-6 断网重连（人工配合，可顺延）：播放中短暂关热点/路由器 → 日志 `stream failure`
+  + 退避 `retry in … ms`；网络恢复后自动续播。
+- RB-7 播放中不入睡：起播后 >90 s 无 `Enabling power save mode`；停止后 60 s 正常入睡。
+- RB-8 通知共存：播放中 `curl -X POST http://192.168.3.163:8888/alert` → 日志
+  `NotifyBadge on` + 琥珀呼吸；`/alert/clear` 后恢复。
+
+人工清单（人眼/人耳）：声音清晰无爆音；状态栏台名正确（4 台各一遍）；radio 表情在
+起播/停止时切换、停止后回到原情绪表情；播放中铃铛/呼吸灯可见。
+
+追溯：RB 组对应 `docs/stackchan.md`「固件端网络电台（MCP 触发）」；第二阶段删除 Pi
+推流后，R 组中 `/audio` 推流用例并入 RB 组。
+
 ### C 组：摄像头（改 `esp_video.cc`、相机 Kconfig、config.json 的 `build_options` 时）
 
 | # | 用例 | 操作 | PASS |
@@ -241,6 +268,7 @@ PY
 | 姿势保持期间不被情绪动作抢走 | `a661da` | S2、S3 |
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
 | 静默通知提示：任务完成只亮琥珀呼吸灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`）；LED 优先级 = 手动 > 通知 > 情绪 > 听/说状态色 > 待机熄灭（待机不亮灯，橙色系只留给通知），睡眠中一律保持熄灭（`RefreshLeds`/`StartNotifyLed`/`asleep_`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6、AL-7、AL-8、AL-9、AL-10 |
+| 固件电台（MCP 触发） | RB-1..RB-8 | docs/stackchan.md#固件端网络电台mcp-触发2026-12 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 

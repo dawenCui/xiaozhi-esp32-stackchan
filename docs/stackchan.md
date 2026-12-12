@@ -79,6 +79,23 @@ idf.py -p /dev/cu.usbmodem14101 flash         # 串口按实际设备名替换
 
 徽标状态由 `Application::SetNotifyBadge(bool)` 统一维护（`main/application.cc`），点亮时同时启动 30 分钟 `esp_timer` 兜底，超时自动熄灭。语义是"尽力而为"：设备离线或端口不通时 Pi 侧只记日志，不重试、不排队。
 
+### 固件端网络电台（MCP 触发，2026-12）
+
+- 云端 LLM 调用 MCP 工具 `self.radio.play(channel)`（`cgtn` / `rnz` / `bbc` / `npr`），
+  固件记录 pending，等设备回到 Idle（云 TTS 回话播完）后自动起播。
+- 固件直接 HTTP 拉流（一律明文）：CGTN = HLS/TS/AAC-LC 48 kHz；RNZ/BBC/NPR = ICY/MP3
+  （24 kHz / 24 kHz / 44.1 kHz）。解码在 `main/audio/radio/` 子系统内完成，PCM 降混
+  单声道、重采样到 24 kHz，以 PCM 直通包（`AudioPayloadCodec::kPcm24kMono`）灌入
+  `AudioService` 解码队列——输出使能、音量、清队列、播放中不入睡语义全部复用。
+- 停止：仅摸头/触屏打断（沿用 3 个旧打断点）；播放中唤醒词关闭，不能语音打断。
+- 重连：`cgtn_player` 状态机 1/2/4/8/15 s 退避、无限重试；解码连续失败 >200 帧按流
+  失败处理。
+- 显示：头像切 radio 表情（Relaxed + 琥珀音符点缀，视觉层新增 Overlay，不走
+  `SetEmotion` 情绪语义）；状态栏显示台名（橙色系仍只留给通知琥珀）。
+- 播放中 `/alert`、`/alert/clear` 照常生效（灯效/铃铛与音频互不影响）。
+- 第二阶段（RB 验证通过后）：删除 Pi 侧电台推流与固件 `/audio` WS 接收器，`/alert`
+  通知链路保留。
+
 ### 表情头像与情绪灯
 
 屏幕上是代码绘制的 avatar（不是贴图，`shizhou_avatar` 命名空间），情绪会驱动表情、12 颗 RGB 灯（写 PY32 的 LED RAM 后统一 refresh）与舵机动作。灯色遵循上面的优先级链：`neutral` 等中性情绪不产出颜色，交给听/说状态色兜底，待机时熄灭。`set_head_pose` 保持期间会**跳过情绪自动触发的点头/摇头**，否则刚摆好的方向会被自己晃掉。
