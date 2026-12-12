@@ -43,6 +43,7 @@ private:
     std::atomic<bool> active_{false};
     std::atomic<bool> pending_playing_{false};
     std::atomic<int> pending_fail_kind_{0};
+    std::atomic<bool> stopping_{false};
     bool engine_ready_ = false;
 
     static RadioBroadcast* s_instance;

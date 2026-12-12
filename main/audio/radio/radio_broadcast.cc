@@ -61,6 +61,8 @@ bool RadioBroadcast::Start(int channel) {
     (void)cgtn_player_handle(&player_, CGTN_EV_WIFI_UP);
     pending_fail_kind_.store(0);
     pending_playing_.store(false);
+    // 新一轮开始前打开失败回调闸门，避免上次停止窗口遗留的 stopping_ 丢弃真实失败
+    stopping_.store(false);
     active_.store(true);
     if (!StartWorkersLocked()) {
         active_.store(false);
@@ -76,6 +78,8 @@ void RadioBroadcast::Stop() {
     if (!active_.load())
         return;
     active_.store(false);
+    // 置位闸门：Stop 期间的 ResetDecoder 会触发伪 OnFail，必须丢弃且不得遗留重试定时器
+    stopping_.store(true);
     if (retry_timer_ != nullptr)
         esp_timer_stop(retry_timer_);
     if (maint_timer_ != nullptr)
@@ -84,6 +88,8 @@ void RadioBroadcast::Stop() {
     // ResetDecoder 换代并 notify，使其立即返回 false 退出，避免 8s 超时强删持锁任务。
     Application::GetInstance().GetAudioService().ResetDecoder();
     radio_stream_stop();
+    // worker 已被回收，关闭闸门恢复默认语义
+    stopping_.store(false);
     ESP_LOGI(TAG, "stopped: %s", CGTN_CHANNELS[channel_].tag);
 }
 
@@ -108,7 +114,7 @@ bool RadioBroadcast::OnPcm(const uint8_t* mono16, size_t bytes, uint32_t sample_
 
 void RadioBroadcast::OnFail(radio_fail_kind_t kind) {
     RadioBroadcast* self = s_instance;
-    if (self == nullptr || !self->active_.load())
+    if (self == nullptr || !self->active_.load() || self->stopping_.load())
         return;
     self->pending_fail_kind_.store(static_cast<int>(kind));
     if (self->retry_timer_ != nullptr) {
@@ -133,9 +139,13 @@ void RadioBroadcast::RetryTimerCb(void* arg) {
         return;
     // 失败后先换代唤醒可能阻塞在 push 的 audio worker（队列满时它在等 generation
     // 变化），让它立即返回 false 退出，避免下面的 radio_stream_stop 等满 8s 强删。
+    // 置位闸门：本次换代唤起的 worker 会 post 伪 DECODE_FAIL，丢弃它以免覆盖真实 kind
+    self->stopping_.store(true);
     Application::GetInstance().GetAudioService().ResetDecoder();
     radio_stream_stop();  // 失败后 worker 已自行挂起并让出 ack，这里只收尸
     const int kind = self->pending_fail_kind_.exchange(0);
+    // 收尸完毕关闭闸门：两条分支结束前都不再遗留会被伪 OnFail 拉起的定时器
+    self->stopping_.store(false);
     if (kind != 0) {
         cgtn_event_t ev = (kind == RADIO_FAIL_DECODE) ? CGTN_EV_DECODE_FAIL : CGTN_EV_SEGMENT_FAIL;
         cgtn_player_step_t step = cgtn_player_handle(&self->player_, ev);
