@@ -46,6 +46,9 @@ public:
     virtual void SetEmotion(const char* emotion);
     // 任务完成静默提示：状态栏铃铛/灯光联动（基类空实现）
     virtual void SetNotifyBadge(bool on) {}
+    // 电台模式：状态栏显示台名（基类空实现）
+    virtual void ShowRadioChannel(const std::string& tag) {}
+    virtual void HideRadioChannel() {}
     virtual void SetChatMessage(const char* role, const char* content);
     virtual void ClearChatMessages();
     virtual void SetTheme(Theme* theme);

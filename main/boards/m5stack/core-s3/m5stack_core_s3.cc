@@ -514,6 +514,7 @@ struct Overlay {
     bool laugh_lines = false;
     bool question_mark = false;
     bool zzz = false;
+    bool music_notes = false;
 };
 
 class LvglAvatar {
@@ -1063,6 +1064,16 @@ private:
             DrawArc(layer, 259, 58, 9, 200, 340, 3, c.sky, true);
             DrawArc(layer, 264, 71, 9, 200, 340, 3, c.sky, true);
         }
+        if (overlay_.music_notes) {
+            // 电台聆听：两枚琥珀音符飘在右上角
+            auto draw_note = [&](int nx, int ny, int s) {
+                DrawLine(layer, nx, ny, nx, ny + s * 12 / 10, 3, true, c.amber);
+                FillCircle(layer, nx - 5, ny + s * 12 / 10, 4, c.amber);
+                DrawLine(layer, nx, ny, nx + s / 2, ny + s / 3, 3, true, c.amber);
+            };
+            draw_note(258, 40, 16);
+            draw_note(282, 28, 12);
+        }
     }
 
     lv_obj_t* canvas_ = nullptr;
@@ -1163,6 +1174,20 @@ public:
     void SetServo(StackChanServo* s) { servo_ = s; }
     void SetLedUpdater(std::function<void(const char*)> fn) { led_updater_ = std::move(fn); }
     void SetNotifyUpdater(std::function<void(bool)> fn) { notify_updater_ = std::move(fn); }
+
+    void SetRadioFace(bool on) {
+        if (!avatar_.IsReady()) return;
+        DisplayLockGuard lock(this);
+        radio_mode_ = on;
+        shizhou_avatar::Overlay o;
+        if (on) {
+            o.music_notes = true;
+            avatar_.SetExpression(shizhou_avatar::Expression::Relaxed);
+            SetActiveLocked(true);
+            BumpIdleTimerLocked();
+        }
+        avatar_.SetOverlay(o);
+    }
 
     void SetNotifyBadge(bool on) override {
         SpiLcdDisplay::SetNotifyBadge(on);
@@ -1267,6 +1292,7 @@ private:
     esp_timer_handle_t idle_timer_ = nullptr;
     bool active_mode_ = false;
     bool notify_badge_ = false;
+    bool radio_mode_ = false;
     int canvas_w_ = 320;
     int canvas_h_ = 240;
     static constexpr uint64_t IDLE_TIMEOUT_US = 8 * 1000 * 1000;
@@ -1309,6 +1335,10 @@ private:
     static void IdleTimerCallback(void* arg) {
         auto self = static_cast<M5StackAvatarDisplay*>(arg);
         DisplayLockGuard lock(self);
+        if (self->radio_mode_) {
+            self->BumpIdleTimerLocked();
+            return;
+        }
         self->SetActiveLocked(false);
         // face_tracker 由 SetStatus 跟设备状态联动控制，这里只管 UI 顶栏隐藏
     }

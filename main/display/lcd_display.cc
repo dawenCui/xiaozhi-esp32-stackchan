@@ -488,6 +488,16 @@ void LcdDisplay::SetupUI() {
     lv_obj_align(bell_label_, LV_ALIGN_TOP_RIGHT, -lvgl_theme->spacing(2), 0);
     lv_obj_add_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
 
+    radio_label_ = lv_label_create(status_bar_);
+    lv_label_set_text(radio_label_, "");
+    lv_obj_set_style_text_font(radio_label_, text_font, 0);
+    lv_obj_set_style_text_color(radio_label_, lv_color_hex(0x29B6F6), 0);
+    lv_label_set_long_mode(radio_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(radio_label_, LV_HOR_RES * 0.6);
+    lv_obj_set_style_text_align(radio_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(radio_label_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
+
     status_label_ = lv_label_create(status_bar_);
     lv_obj_set_width(status_label_, LV_HOR_RES * 0.8);
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -982,6 +992,16 @@ void LcdDisplay::SetupUI() {
     lv_obj_align(bell_label_, LV_ALIGN_TOP_RIGHT, -lvgl_theme->spacing(2), 0);
     lv_obj_add_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
 
+    radio_label_ = lv_label_create(status_bar_);
+    lv_label_set_text(radio_label_, "");
+    lv_obj_set_style_text_font(radio_label_, text_font, 0);
+    lv_obj_set_style_text_color(radio_label_, lv_color_hex(0x29B6F6), 0);
+    lv_label_set_long_mode(radio_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(radio_label_, LV_HOR_RES * 0.6);
+    lv_obj_set_style_text_align(radio_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(radio_label_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
+
     status_label_ = lv_label_create(status_bar_);
     lv_obj_set_width(status_label_, LV_HOR_RES * 0.75);
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -1152,6 +1172,30 @@ void LcdDisplay::SetNotifyBadge(bool on) {
         lv_obj_remove_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void LcdDisplay::ShowRadioChannel(const std::string& tag) {
+    DisplayLockGuard lock(this);
+    if (radio_label_ == nullptr) {
+        return;
+    }
+    lv_label_set_text(radio_label_, tag.c_str());
+    lv_obj_remove_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
+    // 台名占用居中位，暂时让出状态文案（停止时恢复）
+    if (status_label_ != nullptr) {
+        lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void LcdDisplay::HideRadioChannel() {
+    DisplayLockGuard lock(this);
+    if (radio_label_ == nullptr) {
+        return;
+    }
+    lv_obj_add_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
+    if (status_label_ != nullptr) {
+        lv_obj_remove_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
