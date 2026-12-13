@@ -81,7 +81,8 @@ idf.py -p /dev/cu.usbmodem14101 flash         # 串口按实际设备名替换
 - 重连：`cgtn_player` 状态机 1/2/4/8/15 s 退避、无限重试；解码连续失败 >200 帧按流
   失败处理。
 - 显示：头像切 radio 表情（Relaxed + 琥珀音符点缀，视觉层新增 Overlay，不走
-  `SetEmotion` 情绪语义）；状态栏显示台名（橙色系仍只留给通知琥珀）。
+  `SetEmotion` 情绪语义）；状态栏中央显示台名关键字小徽章（BBC/CGTN/RNZ/NPR，
+  深色半透明圆角底 + 浅蓝文字，不折行；橙色系仍只留给通知琥珀）。
 - 播放中 `/alert`、`/alert/clear` 照常生效（灯效/铃铛与音频互不影响）。
 - 2026-12 第二阶段已完成：Pi 侧电台推流与固件 `/audio` WS 接收器已删除，`/alert`
   通知链路保留（`NotifyHttpServer`）。

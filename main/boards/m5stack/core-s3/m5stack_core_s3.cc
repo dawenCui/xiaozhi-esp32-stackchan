@@ -1270,7 +1270,8 @@ private:
 
     void RefreshBarsLocked() {
         if (top_bar_) {
-            if (active_mode_) {
+            // 铃铛在顶栏内,通知徽标亮时须显示顶栏(含待机/睡眠)
+            if (active_mode_ || notify_badge_) {
                 lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
             } else {
                 lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);

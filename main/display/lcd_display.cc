@@ -481,25 +481,30 @@ void LcdDisplay::SetupUI() {
     lv_obj_align(notification_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
-    bell_label_ = lv_label_create(status_bar_);
+    bell_label_ = lv_label_create(right_icons);
     lv_label_set_text(bell_label_, MATERIAL_SYMBOLS_NOTIFICATIONS);
     lv_obj_set_style_text_font(bell_label_, icon_font, 0);
     lv_obj_set_style_text_color(bell_label_, lv_color_hex(0xFFB400), 0);
-    lv_obj_align(bell_label_, LV_ALIGN_TOP_RIGHT, -lvgl_theme->spacing(2), 0);
+    lv_obj_set_style_margin_left(bell_label_, lvgl_theme->spacing(2), 0);
     lv_obj_add_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
 
+    // 电台台名:状态栏中央小徽章,仅显示台名关键字(BBC/CGTN/RNZ/NPR)
     radio_label_ = lv_label_create(status_bar_);
     lv_label_set_text(radio_label_, "");
     lv_obj_set_style_text_font(radio_label_, text_font, 0);
-    lv_obj_set_style_text_color(radio_label_, lv_color_hex(0x29B6F6), 0);
-    lv_label_set_long_mode(radio_label_, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(radio_label_, LV_HOR_RES * 0.6);
-    lv_obj_set_style_text_align(radio_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(radio_label_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_text_color(radio_label_, lv_color_hex(0x7FD4FF), 0);
+    lv_obj_set_style_bg_color(radio_label_, lv_color_hex(0x0B2233), 0);
+    lv_obj_set_style_bg_opa(radio_label_, LV_OPA_70, 0);
+    lv_obj_set_style_radius(radio_label_, 9, 0);
+    lv_obj_set_style_pad_hor(radio_label_, 10, 0);
+    lv_obj_set_style_pad_ver(radio_label_, 0, 0);
+    lv_label_set_long_mode(radio_label_, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(radio_label_, LV_SIZE_CONTENT);
+    lv_obj_align(radio_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
 
     status_label_ = lv_label_create(status_bar_);
-    lv_obj_set_width(status_label_, LV_HOR_RES * 0.8);
+    lv_obj_set_width(status_label_, LV_HOR_RES * 0.7);
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(status_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(status_label_, lvgl_theme->text_color(), 0);
@@ -985,21 +990,26 @@ void LcdDisplay::SetupUI() {
     lv_obj_align(notification_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
-    bell_label_ = lv_label_create(status_bar_);
+    bell_label_ = lv_label_create(right_icons);
     lv_label_set_text(bell_label_, MATERIAL_SYMBOLS_NOTIFICATIONS);
     lv_obj_set_style_text_font(bell_label_, icon_font, 0);
     lv_obj_set_style_text_color(bell_label_, lv_color_hex(0xFFB400), 0);
-    lv_obj_align(bell_label_, LV_ALIGN_TOP_RIGHT, -lvgl_theme->spacing(2), 0);
+    lv_obj_set_style_margin_left(bell_label_, lvgl_theme->spacing(2), 0);
     lv_obj_add_flag(bell_label_, LV_OBJ_FLAG_HIDDEN);
 
+    // 电台台名:状态栏中央小徽章,仅显示台名关键字(BBC/CGTN/RNZ/NPR)
     radio_label_ = lv_label_create(status_bar_);
     lv_label_set_text(radio_label_, "");
     lv_obj_set_style_text_font(radio_label_, text_font, 0);
-    lv_obj_set_style_text_color(radio_label_, lv_color_hex(0x29B6F6), 0);
-    lv_label_set_long_mode(radio_label_, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(radio_label_, LV_HOR_RES * 0.6);
-    lv_obj_set_style_text_align(radio_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(radio_label_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_text_color(radio_label_, lv_color_hex(0x7FD4FF), 0);
+    lv_obj_set_style_bg_color(radio_label_, lv_color_hex(0x0B2233), 0);
+    lv_obj_set_style_bg_opa(radio_label_, LV_OPA_70, 0);
+    lv_obj_set_style_radius(radio_label_, 9, 0);
+    lv_obj_set_style_pad_hor(radio_label_, 10, 0);
+    lv_obj_set_style_pad_ver(radio_label_, 0, 0);
+    lv_label_set_long_mode(radio_label_, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(radio_label_, LV_SIZE_CONTENT);
+    lv_obj_align(radio_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
 
     status_label_ = lv_label_create(status_bar_);
@@ -1181,7 +1191,9 @@ void LcdDisplay::ShowRadioChannel(const std::string& tag) {
         return;
     }
     status_restore_suppressed_ = true;
-    lv_label_set_text(radio_label_, tag.c_str());
+    // 状态栏只显示台名关键字(BBC WORLD SERVICE -> BBC)
+    std::string short_tag = tag.substr(0, tag.find(' '));
+    lv_label_set_text(radio_label_, short_tag.c_str());
     lv_obj_remove_flag(radio_label_, LV_OBJ_FLAG_HIDDEN);
     // 台名占用居中位，暂时让出状态文案（停止时恢复）
     if (status_label_ != nullptr) {
