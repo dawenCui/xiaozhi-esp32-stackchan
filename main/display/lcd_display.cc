@@ -1312,6 +1312,11 @@ void LcdDisplay::SetTheme(Theme* theme) {
         lv_obj_set_style_text_font(network_label_, icon_font, 0);
     }
 
+    // 资产字体替换(SetTextFont)会释放旧字体对象;显式绑定文字字体的标签必须随主题重绑,否则悬空
+    if (radio_label_ != nullptr) {
+        lv_obj_set_style_text_font(radio_label_, text_font, 0);
+    }
+
     // Set parent text color
     lv_obj_set_style_text_font(screen, text_font, 0);
     lv_obj_set_style_text_color(screen, lvgl_theme->text_color(), 0);

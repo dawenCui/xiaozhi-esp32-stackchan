@@ -155,6 +155,13 @@ private:
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+    // 文本注入串行化:服务端只在会话空闲(listening)时接受长文本 detect,
+    // 回复/连接期间注入会被拒绝("detect is only for wake words"),排队到下个 listening
+    std::string pending_user_text_;
+    int64_t pending_user_text_ms_ = 0;
+    int64_t inject_sent_ms_ = 0;
+    bool inject_inflight_ = false;
+    void HandleInjectedText(const std::string& text);
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
     esp_timer_handle_t notify_badge_timer_ = nullptr;

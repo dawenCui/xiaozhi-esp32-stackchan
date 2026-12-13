@@ -7,7 +7,7 @@
 #include "i2c_device.h"
 #include "axp2101.h"
 #include "mcp_server.h"
-#include "radio_stream_receiver.h"
+#include "notify/notify_http_server.h"
 #include "audio/radio/radio_broadcast.h"
 #include "audio/radio/cgtn_channels.h"
 
@@ -340,50 +340,6 @@ void StackChanServo::HoldPose(int yaw_deg, int pitch_deg) {
     }
     esp_timer_stop(pose_resume_timer_);
     esp_timer_start_once(pose_resume_timer_, 30000000);
-}
-
-// Body (K151) power monitor. Official StackChan-BSP treats INA226 @0x41 as the
-// body battery gauge (0.01 ohm shunt, 8.19 A max => current_lsb 250 uA, CAL 2048).
-static void DiagnoseIna226(i2c_master_bus_handle_t i2c_bus, const char* when) {
-    i2c_device_config_t dev_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = 0x41,
-        .scl_speed_hz = 100000,
-        .scl_wait_us = 0,
-        .flags = { .disable_ack_check = 0 },
-    };
-    i2c_master_dev_handle_t dev = nullptr;
-    if (i2c_master_bus_add_device(i2c_bus, &dev_cfg, &dev) != ESP_OK) {
-        ESP_LOGW(TAG, "INA226[%s]: add device failed", when);
-        return;
-    }
-    auto rd16 = [dev](uint8_t reg, uint16_t* out) {
-        uint8_t b[2] = {0, 0};
-        esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, b, 2, 200);
-        *out = (uint16_t)((b[0] << 8) | b[1]);
-        return err == ESP_OK;
-    };
-    auto wr16 = [dev](uint8_t reg, uint16_t value) {
-        uint8_t b[3] = {reg, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF)};
-        return i2c_master_transmit(dev, b, 3, 200) == ESP_OK;
-    };
-    uint16_t manuf = 0, die = 0, cfg = 0, bus_raw = 0, shunt_raw = 0, cur_raw = 0, cal = 0;
-    bool ok_m = rd16(0xFE, &manuf);
-    bool ok_d = rd16(0xFF, &die);
-    bool ok_c = rd16(0x00, &cfg);
-    bool ok_b = rd16(0x02, &bus_raw);
-    bool ok_s = rd16(0x01, &shunt_raw);
-    bool ok_w = wr16(0x05, 2048);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    bool ok_i = rd16(0x04, &cur_raw);
-    bool ok_cl = rd16(0x05, &cal);
-    ESP_LOGW(TAG, "INA226[%s] mid=%s0x%04X did=%s0x%04X cfg=%s0x%04X",
-             when, ok_m ? "" : "?", manuf, ok_d ? "" : "?", die, ok_c ? "" : "?", cfg);
-    ESP_LOGW(TAG, "INA226[%s] VBUS=%s%.3fV VSHUNT=%s%.3fmV CAL(w=%d,r=%u) I=%s%.3fA",
-             when, ok_b ? "" : "?", (int16_t)bus_raw * 0.00125f,
-             ok_s ? "" : "?", (int16_t)shunt_raw * 0.0025f,
-             ok_w, cal, ok_i ? "" : "?", (int16_t)cur_raw * 0.00025f);
-    i2c_master_bus_rm_device(dev);
 }
 
 static bool EnableServoPowerViaPy32(i2c_master_bus_handle_t i2c_bus) {
@@ -1544,7 +1500,7 @@ private:
     uint8_t si12t_last_state_ = 0;
     bool servo_ok_ = false;
     bool low_batt_warned_ = false;
-    std::unique_ptr<RadioStreamReceiver> radio_receiver_;
+    std::unique_ptr<NotifyHttpServer> notify_server_;
     std::unique_ptr<RadioBroadcast> radio_broadcast_;
     int pending_radio_channel_ = -1;
     bool radio_active_ = false;
@@ -1980,14 +1936,6 @@ private:
                     const char* msg = msgs[esp_random() % 7];
                     ESP_LOGI(TAG, "SI12T touch -> %s", msg);
 
-                    // 如果正在播放 radio，先中断
-                    if (radio_receiver_ && radio_receiver_->IsPlaying()) {
-                        ESP_LOGI(TAG, "Radio playing interrupted by SI12T touch");
-                        radio_receiver_->DisconnectAllClients();
-                        Application::GetInstance().GetAudioService().ClearDecodeQueue();
-                        // 在屏幕上显示退出提示
-                        display_->SetChatMessage("system", "已退出电台模式");
-                    }
                     if (radio_active_) {
                         ESP_LOGI(TAG, "Radio broadcast interrupted by touch");
                         StopRadio("touch");
@@ -2129,6 +2077,8 @@ private:
         app.GetAudioService().EnableVoiceProcessing(false);
         app.GetAudioService().EnableWakeWordDetection(false);
         radio_active_ = true;
+        // 拉流需要满吞吐：提升 Wi-Fi 省电级别(MAX_MODEM 下实测 ~1.6KB/s,流会饿死)
+        SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
         if (!radio_broadcast_ || !radio_broadcast_->Start(channel)) {
             ESP_LOGE(TAG, "Radio start failed: channel=%d", channel);
             StopRadio("start_failed");
@@ -2151,6 +2101,9 @@ private:
         app.GetAudioService().ClearDecodeQueue();
         app.GetAudioService().EnableVoiceProcessing(true);
         app.GetAudioService().EnableWakeWordDetection(true);
+        // 仅空闲才降档:会话/提醒进行中沿用 PERFORMANCE,MAX_MODEM 会让 TTS 下行丢包
+        SetPowerSaveLevel(app.GetDeviceState() == kDeviceStateIdle ? PowerSaveLevel::LOW_POWER
+                                                                   : PowerSaveLevel::PERFORMANCE);
         if (display_) {
             static_cast<M5StackAvatarDisplay*>(display_)->SetRadioFace(false);
             display_->HideRadioChannel();
@@ -2401,13 +2354,6 @@ private:
                 return;
             }
             // 短按唤醒时中断 radio
-            if (radio_receiver_ && radio_receiver_->IsPlaying()) {
-                ESP_LOGI(TAG, "Radio playing interrupted by screen tap");
-                radio_receiver_->DisconnectAllClients();
-                app.GetAudioService().ClearDecodeQueue();
-                // 在屏幕上显示退出提示
-                display_->SetChatMessage("system", "已退出电台模式");
-            }
             if (radio_active_) {
                 ESP_LOGI(TAG, "Radio broadcast interrupted by touch");
                 StopRadio("touch");
@@ -2440,16 +2386,7 @@ private:
                     pet_triggered = true;
                     static_cast<M5StackAvatarDisplay*>(display_)->OnPetted();
                     auto& app = Application::GetInstance();
-                    
-                    // 如果正在播放 radio，先中断
-                    if (radio_receiver_ && radio_receiver_->IsPlaying()) {
-                        ESP_LOGI(TAG, "Radio playing interrupted by touch");
-                        radio_receiver_->DisconnectAllClients();
-                        // 清空音频解码队列，立即停止播放
-                        app.GetAudioService().ClearDecodeQueue();
-                        // 在屏幕上显示退出提示
-                        display_->SetChatMessage("system", "已退出电台模式");
-                    }
+
                     if (radio_active_) {
                         ESP_LOGI(TAG, "Radio broadcast interrupted by touch");
                         StopRadio("touch");
@@ -2631,15 +2568,6 @@ public:
             if (servo_ok_) {
                 RegisterHeadMcpTools();
             }
-            // Sample body power rail for ~10 s so idle-scan servo moves show up as current pulses.
-            xTaskCreate([](void* arg) {
-                auto bus = static_cast<i2c_master_bus_handle_t>(arg);
-                for (int i = 0; i < 20; i++) {
-                    DiagnoseIna226(bus, "sample");
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                }
-                vTaskDelete(nullptr);
-            }, "ina226", 4096, i2c_bus_, 2, nullptr);
         }
 
         InitializeSpi();
@@ -2662,35 +2590,6 @@ public:
         InitializeMorningGreeting();
         radio_broadcast_ = std::make_unique<RadioBroadcast>();
         RegisterRadioMcpTools();
-
-        esp_timer_create_args_t status_args = {};
-        status_args.callback = [](void* arg) {
-            auto* self = static_cast<M5StackCoreS3Board*>(arg);
-            ESP_LOGW(TAG, "=== INIT STATUS ===");
-            ESP_LOGW(TAG, "PY32 (0x6F): %s | Servo bus: %s",
-                     self->py32_found_ ? "OK" : "NOT FOUND",
-                     self->servo_ok_ ? "OK" : "FAILED");
-            ESP_LOGW(TAG, "Camera: %s",
-                     self->camera_ ? "OK" : "STANDBY");
-            int lvl = 0;
-            bool chg = false, dis = false;
-            self->GetBatteryLevel(lvl, chg, dis);
-            ESP_LOGW(TAG, "Battery: %d%% charging=%d discharging=%d", lvl, chg, dis);
-            if (self->py32_dev_) {
-                uint8_t out = 0xFF;
-                uint8_t oreg = 0x05;
-                if (i2c_master_transmit_receive(self->py32_dev_, &oreg, 1, &out, 1, 200) == ESP_OK) {
-                    ESP_LOGW(TAG, "PY32 output reg 0x05=0x%02X (VM_EN pin0=%d)", out, out & 0x01);
-                }
-            }
-            DiagnoseIna226(self->i2c_bus_, "status");
-            ESP_LOGW(TAG, "===================");
-        };
-        status_args.arg = this;
-        status_args.name = "servo_status";
-        esp_timer_handle_t status_timer;
-        esp_timer_create(&status_args, &status_timer);
-        esp_timer_start_once(status_timer, 5000000);
 
         esp_timer_create_args_t batt_args = {};
         batt_args.callback = [](void* arg) {
@@ -2717,40 +2616,23 @@ public:
         esp_timer_create(&batt_args, &batt_timer_);
         esp_timer_start_periodic(batt_timer_, 60000000);
 
-        // 延迟启动电台流接收器（等 WiFi/lwip 初始化完成）
-        esp_timer_create_args_t radio_args = {};
-        radio_args.callback = [](void* arg) {
+        // 延迟启动通知 HTTP 服务器（等 WiFi/lwip 初始化完成）
+        esp_timer_create_args_t notify_args = {};
+        notify_args.callback = [](void* arg) {
             auto* self = static_cast<M5StackCoreS3Board*>(arg);
-            self->radio_receiver_ = std::make_unique<RadioStreamReceiver>(
-                Application::GetInstance().GetAudioService(), 8888);
-            
-            // 设置状态回调：radio 开始/停止时更新 display
-            self->radio_receiver_->SetStateCallback([self](bool playing) {
-                auto& app = Application::GetInstance();
-                app.Schedule([self, playing]() {
-                    if (playing) {
-                        // 进入电台待命模式
-                        self->display_->SetStatus("正在播放电台");
-                        self->display_->SetEmotion("relaxed");
-                    } else {
-                        // 退出电台模式，恢复正常状态
-                        self->display_->SetStatus("");
-                    }
-                });
-            });
-            
-            if (!self->radio_receiver_->Start()) {
-                ESP_LOGW(TAG, "RadioStreamReceiver start failed");
-                self->radio_receiver_.reset();
+            self->notify_server_ = std::make_unique<NotifyHttpServer>(8888);
+            if (!self->notify_server_->Start()) {
+                ESP_LOGW(TAG, "NotifyHttpServer start failed");
+                self->notify_server_.reset();
             }
         };
-        radio_args.arg = this;
-        radio_args.name = "radio_start";
-        radio_args.dispatch_method = ESP_TIMER_TASK;
-        radio_args.skip_unhandled_events = true;
-        esp_timer_handle_t radio_timer;
-        esp_timer_create(&radio_args, &radio_timer);
-        esp_timer_start_once(radio_timer, 10000000);  // 10 秒后启动
+        notify_args.arg = this;
+        notify_args.name = "notify_start";
+        notify_args.dispatch_method = ESP_TIMER_TASK;
+        notify_args.skip_unhandled_events = true;
+        esp_timer_handle_t notify_timer;
+        esp_timer_create(&notify_args, &notify_timer);
+        esp_timer_start_once(notify_timer, 10000000);  // 10 秒后启动
 
         if (auto *backlight = GetBacklight()) {
             backlight->RestoreBrightness();
@@ -2794,6 +2676,11 @@ public:
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
         if (level != PowerSaveLevel::LOW_POWER) {
             power_save_timer_->WakeUp();
+        }
+        // 电台拉流必须 PERFORMANCE:MAX_MODEM 下实测 ~1.6KB/s,流会饿死;
+        // 会话结束回 idle 时 Application 会降档,这里在总闸门统一兜住
+        if (level == PowerSaveLevel::LOW_POWER && radio_active_) {
+            level = PowerSaveLevel::PERFORMANCE;
         }
         WifiBoard::SetPowerSaveLevel(level);
     }

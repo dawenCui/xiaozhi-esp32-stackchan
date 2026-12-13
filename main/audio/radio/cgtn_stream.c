@@ -504,10 +504,15 @@ static void fetch_icy(const fetch_ctx_t *ctx) {
             audio = meta_buf;
         }
         size_t off = 0;
+        int64_t send_block_us = 0;
         while (off < send_len && s_run) {
+            const int64_t s_t0 = esp_timer_get_time();
             off += xStreamBufferSend(s_buf, audio + off, send_len - off,
                                      pdMS_TO_TICKS(1000));
+            send_block_us += esp_timer_get_time() - s_t0;
         }
+        // ring 满造成的发送阻塞是消费背压,不是网络僵死:把阻塞时长移出看门狗窗口
+        wd_t0 += send_block_us;
     }
     free(meta_buf);
     esp_http_client_close(client);

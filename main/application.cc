@@ -251,8 +251,10 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
+            // 电台播放期间静音上行:云端 ASR 会把广播声当用户语音并触发 TTS 插话
+            const bool radio_uplink_muted = Board::GetInstance().IsRadioActive();
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
-                if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
+                if (radio_uplink_muted || (protocol_ && !protocol_->SendAudio(std::move(packet)))) {
                     // Drop the remaining packets. Leaving them in the queue would
                     // stall the Opus codec task (it waits for queue space), which in
                     // turn deadlocks the whole audio input pipeline, as no new
@@ -730,6 +732,9 @@ void Application::InitializeProtocol() {
                 ESP_LOGW(TAG, "Invalid custom message format: missing payload");
             }
 #endif
+        } else if (strcmp(type->valuestring, "error") == 0) {
+            CJsonStringUniquePtr error_json(cJSON_PrintUnformatted(root));
+            ESP_LOGW(TAG, "Server error: %s", error_json ? error_json.get() : "");
         } else {
             ESP_LOGW(TAG, "Unknown message type: %s", type->valuestring);
         }
@@ -1057,6 +1062,18 @@ void Application::HandleStateChangedEvent() {
             } else {
                 ConfigureWakeWordForListening();
             }
+            // 会话回到 listening:解码在途标记并派发排队中的注入文本
+            inject_inflight_ = false;
+            if (!pending_user_text_.empty()) {
+                std::string pending = std::move(pending_user_text_);
+                pending_user_text_.clear();
+                const int64_t now_ms = esp_timer_get_time() / 1000;
+                if (now_ms - pending_user_text_ms_ <= 20000) {
+                    HandleInjectedText(pending);
+                } else {
+                    ESP_LOGI(TAG, "Drop stale user text: %s", pending.c_str());
+                }
+            }
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1320,16 +1337,27 @@ bool Application::SendUserText(const std::string& text) {
         WakeWordInvoke(text);
         return true;
     }
-    if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
-        // 已在对话中：直接发 detect 消息，不打断 channel 也不重新唤醒
-        Schedule([this, text]() {
-            if (protocol_) {
-                protocol_->SendWakeWordDetected(text);
-            }
-        });
-        return true;
+    // 会话已打开:串行化到主任务,择机发送(回复期间发长文本 detect 会被服务端拒绝)
+    Schedule([this, text]() { HandleInjectedText(text); });
+    return true;
+}
+
+void Application::HandleInjectedText(const std::string& text) {
+    if (!protocol_) return;
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (inject_inflight_ && now_ms - inject_sent_ms_ > 5000) {
+        inject_inflight_ = false;  // 服务端未应答的兜底解冻
     }
-    return false;
+    if (GetDeviceState() == kDeviceStateListening && !inject_inflight_) {
+        inject_inflight_ = true;
+        inject_sent_ms_ = now_ms;
+        ESP_LOGI(TAG, "Inject user text: %s", text.c_str());
+        protocol_->SendWakeWordDetected(text);
+        return;
+    }
+    ESP_LOGI(TAG, "Defer user text (state %d): %s", (int)GetDeviceState(), text.c_str());
+    pending_user_text_ = text;
+    pending_user_text_ms_ = now_ms;
 }
 
 void Application::SetNotifyBadge(bool on) {
@@ -1356,6 +1384,11 @@ void Application::NotifyBadgeTimeoutCallback(void* arg) {
 
 bool Application::CanEnterSleepMode() {
     if (GetDeviceState() != kDeviceStateIdle) {
+        return false;
+    }
+
+    // 电台播放期间不休眠(RB-7):拉流解码由空闲态驱动,入眠会掐断音频并降 Wi-Fi 吞吐
+    if (Board::GetInstance().IsRadioActive()) {
         return false;
     }
 
