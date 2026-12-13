@@ -10,6 +10,7 @@
 #include "notify/notify_http_server.h"
 #include "audio/radio/radio_broadcast.h"
 #include "audio/radio/cgtn_channels.h"
+#include "pai_bridge.h"
 
 #include <esp_log.h>
 #include <esp_heap_caps.h>
@@ -2591,6 +2592,7 @@ public:
         InitializeMorningGreeting();
         radio_broadcast_ = std::make_unique<RadioBroadcast>();
         RegisterRadioMcpTools();
+        pai_bridge::RegisterMcpTools();
 
         esp_timer_create_args_t batt_args = {};
         batt_args.callback = [](void* arg) {

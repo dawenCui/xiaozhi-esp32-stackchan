@@ -61,6 +61,7 @@
 
 #define XCLK_FREQ_HZ 20000000
 
- 
+// Pai 任务桥接：Mac 上 pi-xiaozhi-mcp 的 HTTP 服务（/pi/ask、/pi/results 等）
+#define PAI_BRIDGE_URL "http://192.168.3.210:8787"
 
 #endif // _BOARD_CONFIG_H_

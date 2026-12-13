@@ -56,7 +56,7 @@
 
   后文所有"日志里必须有/必须没有"都是指 `/tmp/regress.log`。
 
-  **注意**：光是 `serial.Serial()` 打开端口就可能把芯片复位一次（日志里会出现 `rst:0x15 (USB_UART_CHIP_RESET)`），不一定需要显式拉 RTS。所以网络类用例（P0-10、AL 组）必须**先开串口、等 `RadioReceiver: WebSocket server started` 之后再连 TCP**；反过来先连再开串口，握手会超时。已经开着的端口再读不会再复位。
+  **注意**：光是 `serial.Serial()` 打开端口就可能把芯片复位一次（日志里会出现 `rst:0x15 (USB_UART_CHIP_RESET)`），不一定需要显式拉 RTS。所以网络类用例（P0-10、AL 组）必须**先开串口、等 `NotifyHttp: Notify HTTP server started` 之后再连 TCP**；反过来先连再开串口，握手会超时。已经开着的端口再读不会再复位。
 
 - P0-3 需要重复冷启动（间歇性事件一次抓不够），把上面脚本改成 N 轮、每轮写到独立文件：
 
@@ -98,26 +98,11 @@
 | P0-7 | 音频参数没被改回去 | 同上 | `CoreS3AudioCodec: Input sample rate: 24000, Output sample rate: 24000`；`AFE: Input PCM Config: total 1 channels(1 microphone, 0 playback)` —— `0 playback` 就是没有回采通道，动了它等于把 AEC 又打开 |
 | P0-8 | NS-Net2 仍然关闭 | `grep -n "ns_init" main/audio/engines/afe_audio_engine.cc` | `afe_config->ns_init = false;`。这一项**没有日志可看**，只能读代码；它一旦被改回 true，识别率会直接崩掉（见 `docs/stackchan.md` 已知限制） |
 | P0-9 | 唤醒词模型装载 | 抓串口 | `AfeAudioEngine: Model 0: wn9_nihaoxiaozhi_tts` 与 `MC Quantized wakenet9:` |
-| P0-10 | 电台服务端在（守着 `CONFIG_HTTPD_WS_SUPPORT`） | 先拿 IP（日志里 `sta ip:`），再 `nc -z -G 3 <ip> 8888` + 下面的握手脚本 | 日志有 `RadioReceiver: WebSocket server started on port 8888`；握手返回 `HTTP/1.1 101 Switching Protocols` |
-| P0-11 | MCP 工具齐全 | 抓串口 | `MCP: Add tool: self.robot.head_action`、`self.robot.set_head_pose`、`self.camera.take_photo` 三条都在 |
+| P0-10 | 通知服务端在 | 先拿 IP（日志里 `sta ip:`），再 `nc -z -G 3 <ip> 8888` | 日志有 `NotifyHttp: Notify HTTP server started on port 8888`；`nc` 退出码 0（2026-12-12 删除 Pi 推流后此端口只剩 `/alert`、`/alert/clear`，WebSocket 握手探针已废弃） |
+| P0-11 | MCP 工具齐全 | 抓串口 | `MCP: Add tool: self.robot.head_action`、`self.robot.set_head_pose`、`self.camera.take_photo`、`self.pai.ask`、`self.pai.results`、`self.pai.status`、`self.pai.stop` 七条都在 |
 | P0-12 | 人脸追踪确实被删掉了 | 抓串口 | **不得**出现任何 FaceTracker / 追踪相关日志；代码里 `grep -rn "FaceTracker" main/` 应为空 |
 | P0-13 | 联网与版本通道正常 | 抓串口 | `sta ip: 192.168.x.x`、`Ota: Current version:`、`Application: Activation done` |
 | P0-14 | 内存没有恶化 | 抓串口 | `SystemInfo: free sram:` 稳态 ≥ 60000，`minimal sram:` ≥ 25000（基线：free 75675 / min 33468；2026-12-12 电台缓冲 PSRAM 化后 free 定标 ≈69.5–70.6K，min 不变） |
-
-电台握手探针（P0-10 用）：
-
-```sh
-IP=<设备IP> python3 - <<'PY'
-import socket, base64, os
-key = base64.b64encode(os.urandom(16)).decode()
-req = (f"GET /audio HTTP/1.1\r\nHost: {os.environ['IP']}\r\nUpgrade: websocket\r\n"
-       f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-s = socket.create_connection((os.environ["IP"], 8888), timeout=6)
-s.sendall(req.encode()); print(s.recv(1024).split(b"\r\n\r\n")[0].decode(errors="replace")); s.close()
-PY
-```
-
-> 连上之后设备会进电台模式（`Disabling voice processing during radio streaming`），探针结束要确认它自己退回去，别让后面的语音用例在电台状态下测。
 
 ## 3. P1 —— 按改动区域选跑
 
@@ -204,6 +189,22 @@ PY
 追溯：RB 组对应 `docs/stackchan.md`「固件端网络电台（MCP 触发）」；第二阶段删除 Pi
 推流后，R 组中 `/audio` 推流用例并入 RB 组。
 
+### PA 组：Pai 任务桥接（设备端 MCP，改 `pai_bridge.*`、`config.h` 的 `PAI_BRIDGE_URL` 时）
+
+总规则：设备通过 `self.pai.*` 直连 Mac 上的 pi-xiaozhi-mcp HTTP 服务（`http://192.168.3.210:8787`，
+契约：`POST /pi/ask`、`GET /pi/results`、`GET /pi/status`、`POST /pi/stop`，均返回 `{"reply": "..."}`）。
+ask 立即回执，完成靠 Pi 侧 `/alert` 铃铛，用户追问再取结果。
+
+- PA-1 `[机+人]` 发起任务：对设备说"让 Pai 算一下 1 加 1"。PASS：日志 `MCP pai.ask:` +
+  `PaiBridge: POST /pi/ask -> 200`，LLM 念出回执（含"正在处理"）；无 Guru/task_wdt。
+- PA-2 `[机+人]` 取结果：铃铛亮后说"结果呢"。PASS：日志 `MCP pai.results` +
+  `PaiBridge: GET /pi/results -> 200`，回答含 Pi 真实输出；铃铛熄灭。
+- PA-3 `[机+人]` 桥不可达降级：停掉 Mac bridge 后说"让 Pai 算一下 1+1"。PASS：日志
+  `PaiBridge: POST /pi/ask failed`，LLM 回答"Pai 不可达"类文案；设备不崩溃、语音链路正常。
+  恢复 bridge 后按 PA-1 重试成功。
+- PA-4 `[机]` 状态与停止：说"Pai 在吗"→ 日志 `MCP pai.status` + `GET /pi/status -> 200`；
+  长任务进行中说"算了停下"→ 日志 `MCP pai.stop` + `POST /pi/stop -> 200`。
+
 ### C 组：摄像头（改 `esp_video.cc`、相机 Kconfig、config.json 的 `build_options` 时）
 
 | # | 用例 | 操作 | PASS |
@@ -236,6 +237,9 @@ PY
 | AL-7 / AL-8 | 唤醒它（灯应转蓝），问一句话等它开口（情绪为中性时灯应转绿）；说话中让我 curl 一次 `/alert`，再 `/alert/clear` | 灯蓝→绿→琥珀呼吸→绿；串口见 `LED notify: amber breathing` |
 | AL-9 | 通知亮着时让我调一次 `self.led.set_color`（比如设成紫色），再调 `self.led.auto` | 灯立刻变紫且停止呼吸；auto 后恢复琥珀呼吸（通知未清时） |
 | AL-10 | 等它睡着（屏幕变暗、灯环熄了）后让我 curl `/alert`，过几秒再 `/alert/clear` | 睡眠中灯环琥珀呼吸 → clear 后彻底熄灭；不得出现暗蓝紫 |
+| PA-1 / PA-2 | 说"让 Pai 算一下 1 加 1"，等铃铛亮后说"结果呢" | `MCP pai.ask` / `MCP pai.results` 与对应 200 日志；先回执后真实结果 |
+| PA-3 | 手动停掉 Mac 上的 bridge，说"让 Pai 算一下 1+1"，然后恢复 bridge | `pai.ask failed` 日志 + "Pai 不可达"回答，设备不崩；恢复后重试成功 |
+| PA-4 | 说"Pai 在吗"；发一个长任务后说"算了停下" | status / stop 两条 200 日志 |
 | C2 | 让它拍一张照并发给 Pi/云端，把图给你看 | 出图成功；方向不颠倒、不镜像 |
 
 ## 4. 改了什么 → 跑哪些
@@ -243,9 +247,10 @@ PY
 | 改动位置 | 必跑 | 额外带上 |
 |---|---|---|
 | `main/boards/m5stack/core-s3/m5stack_core_s3.cc` | P0 全部 | S 组 + T 组 |
+| `main/boards/m5stack/core-s3/pai_bridge.*`、`config.h` 的 `PAI_BRIDGE_URL` | P0 全部 | PA 组 |
 | `main/boards/m5stack/core-s3/config.h`、`config.json` | P0 全部 | A1 A4、C2（引脚/采样率/相机镜像都在这里） |
 | `main/audio/**`、`cores3_audio_codec.cc` | P0 全部 | A 组 + R 组 |
-| `main/audio/radio_stream_receiver.cc` | P0 全部 | R 组 + AL 组 + S4（电台会拉低舵机电压） |
+| ~~`main/audio/radio_stream_receiver.cc`~~（2026-12-12 已删除，见 `011c8b5`） | — | 已并入 RB 组 |
 | `main/audio/radio/**`、固件电台起播/停止路径 | P0 全部 | RB 组 + T3、AL-6 |
 | `main/protocols/**`、`main/application.*` | P0 全部 | A 组 + T2 + AL 组 |
 | `main/boards/common/esp_video.cc`、相机相关 Kconfig | P0 全部 | C 组 |
@@ -271,6 +276,7 @@ PY
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
 | 静默通知提示：任务完成只亮琥珀呼吸灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`）；LED 优先级 = 手动 > 通知 > 情绪 > 听/说状态色 > 待机熄灭（待机不亮灯，橙色系只留给通知），睡眠中一律保持熄灭（`RefreshLeds`/`StartNotifyLed`/`asleep_`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6、AL-7、AL-8、AL-9、AL-10 |
 | 固件电台（MCP 触发，`self.radio.play`） | `746e895e` | RB-1、RB-2、RB-3、RB-4、RB-5、RB-6、RB-7、RB-8、T3 |
+| Pai 任务桥接（设备端 MCP `self.pai.*` → Mac HTTP `:8787`，异步回执 + 铃铛取结果） | 待填 | P0-11、PA-1、PA-2、PA-3、PA-4 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 
