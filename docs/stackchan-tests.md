@@ -276,7 +276,7 @@ ask 立即回执，完成靠 Pi 侧 `/alert` 铃铛，用户追问再取结果�
 | 电台/打断所需 Kconfig 落进 `config.json`（干净 clone 可编译） | `996522` | P0-1、P0-10、A4 |
 | 静默通知提示：任务完成只亮琥珀呼吸灯+状态栏铃铛，不注入对话；问过即灭、30 分钟兜底（`POST /alert`、`POST /alert/clear` → `SetNotifyBadge`）；LED 优先级 = 手动 > 通知 > 情绪 > 听/说状态色 > 待机熄灭（待机不亮灯，橙色系只留给通知），睡眠中一律保持熄灭（`RefreshLeds`/`StartNotifyLed`/`asleep_`） | `b55de87` | AL-1、AL-2、AL-3、AL-4、AL-5、AL-6、AL-7、AL-8、AL-9、AL-10 |
 | 固件电台（MCP 触发，`self.radio.play`） | `746e895e` | RB-1、RB-2、RB-3、RB-4、RB-5、RB-6、RB-7、RB-8、T3 |
-| Pai 任务桥接（设备端 MCP `self.pai.*` → Mac HTTP `:8787`，异步回执 + 铃铛取结果） | 待填 | P0-11、PA-1、PA-2、PA-3、PA-4 |
+| Pai 任务桥接（设备端 MCP `self.pai.*` → Mac HTTP `:8787`，异步回执 + 铃铛取结果） | fccbd3fe | P0-11、PA-1、PA-2、PA-3、PA-4 |
 
 ## 6. 已知的"看起来坏了但其实不是"
 
