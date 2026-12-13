@@ -2,8 +2,9 @@
 
 Firmware for the **M5Stack StackChan** robot: an ESP32-S3 voice assistant with a head that
 actually moves. This is a working fork of [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) —
-upstream board support and protocols stay intact, everything StackChan-specific lives in
-`main/boards/m5stack/core-s3/` plus two files under `main/audio/`.
+upstream board support and protocols stay intact; everything StackChan-specific lives in
+`main/boards/m5stack/core-s3/`, the on-device radio subsystem under `main/audio/radio/`, and
+the `/alert` endpoints in `main/notify/`.
 
 (English | [中文](README_zh.md) | [日本語](README_ja.md))
 
@@ -14,7 +15,8 @@ upstream board support and protocols stay intact, everything StackChan-specific 
 | Voice assistant | Offline wake word, then streaming ASR → LLM → TTS over WebSocket or MQTT/UDP, answered by the XiaoZhi (小智) cloud agent you bind to it |
 | Head motion | Two Feetech SCSCL servos on UART1 (yaw `id1`, pitch `id2`), exposed as MCP tools the model can call: `self.robot.head_action` (`nod` / `shake`) and `self.robot.set_head_pose` (`center` / `up` / `down` / `left` / `right`, held for 30 s) |
 | Being petted | The 3-zone SI12T capacitive touch on the head sends a scene description to the model so it replies in character; press-and-drag on the resistive screen triggers heart eyes, blush and a head tilt |
-| Radio | The device hosts `ws://<device-ip>:8888/audio` and a companion script on a Raspberry Pi pushes already-decoded raw Opus frames (BinaryProtocol2). **All transcoding happens on the Pi** — the ESP32 only plays what arrives |
+| Radio | Four internet stations (`CGTN` / `RNZ` / `BBC` / `NPR`) play **on the device**: the model calls the MCP tool `self.radio.play(channel)`, the firmware streams and decodes AAC/MP3 itself and resamples to 24 kHz. The call sign shows as a small badge in the status bar; pet the head or swipe the screen to stop |
+| Task alerts | `POST /alert` / `POST /alert/clear` on port 8888 light an amber breathing LED ring and a status-bar bell — silent "task done" pings from a companion device that never touch the face, the audio channel or a running radio |
 | Camera | GC0308 stills via `self.camera.take_photo`, so "look at this" works |
 | Face and lights | The avatar is drawn in code (no sprite assets); emotions drive the face, 12 WS2812 LEDs and the head together |
 
@@ -36,8 +38,8 @@ Reasoning and measurements: [docs/stackchan.md](docs/stackchan.md).
 - **No prebuilt firmware.** You build from source and flash 5 partitions. There is also no
   merged 16 MB image, because that path wipes NVS.
 - **No face tracking.** Removed on purpose; photo capture still works.
-- **No Pi-side bridge code.** `main/audio/radio_stream_receiver.cc` is the receive contract —
-  write the sender yourself.
+- **No Pi-side radio bridge.** Radio is fetched and decoded on the ESP32 itself; the only
+  HTTP endpoints a companion device talks to are `/alert` and `/alert/clear`.
 - **Not a general CoreS3 firmware.** It modifies the `m5stack/core-s3` board directory in place,
   so don't OTA it onto bare CoreS3 units.
 

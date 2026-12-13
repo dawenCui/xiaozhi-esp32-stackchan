@@ -2,7 +2,8 @@
 
 **M5Stack StackChan** 机器人的固件：一台头部真的会动的 ESP32-S3 语音助手。本仓库是
 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 的可用 fork —— 上游的板卡支持和协议原样保留，
-StackChan 相关的东西集中在 `main/boards/m5stack/core-s3/` 和 `main/audio/` 下的两个文件里。
+StackChan 相关的东西集中在 `main/boards/m5stack/core-s3/`、`main/audio/radio/` 下的固件端电台子系统，
+以及 `main/notify/` 里的 `/alert` 端点。
 
 （中文 | [English](README.md) | [日本語](README_ja.md)）
 
@@ -13,7 +14,8 @@ StackChan 相关的东西集中在 `main/boards/m5stack/core-s3/` 和 `main/audi
 | 语音助手 | 本地唤醒词，之后走 WebSocket 或 MQTT/UDP 做流式 ASR → LLM → TTS，回答来自你自己绑定的小智云端 agent |
 | 头部动作 | UART1 上两个 Feetech SCSCL 舵机（yaw `id1`、pitch `id2`），以大模型可直接调用的 MCP 工具暴露：`self.robot.head_action`（`nod` / `shake`）和 `self.robot.set_head_pose`（`center` / `up` / `down` / `left` / `right`，保持 30 秒） |
 | 被摸头 | 头顶 SI12T 三区块电容触摸会把一句场景描述发给模型，让它以角色身份回应；在电阻屏上按住拖动会触发爱心眼 + 腮红 + 歪头 |
-| 电台 | 设备起 `ws://<设备IP>:8888/audio`，树莓派上的配套脚本把任意音源**已经解码好的 raw Opus 帧**（BinaryProtocol2）推过来。**所有转码都在 Pi 上**，ESP32 只负责收到就播 |
+| 电台 | 4 个网络电台（`CGTN` / `RNZ` / `BBC` / `NPR`）由**固件端**自己播放：模型调用 MCP 工具 `self.radio.play(channel)`，固件直接 HTTP 拉流、解码 AAC/MP3 并重采样到 24 kHz；状态栏显示台名关键字小徽章，摸头或触屏打断 |
+| 任务提醒 | 端口 8888 上的 `POST /alert` / `POST /alert/clear` 点亮琥珀色呼吸灯环和状态栏铃铛——供配套设备静默发送「任务完成」提示，不动表情、音频通道和正在播的电台 |
 | 摄像头 | GC0308 拍照，走 `self.camera.take_photo`，"看看这个"是能用的 |
 | 表情与灯 | 头像是代码画的（不用贴图资源）；情绪同时驱动表情、12 颗 WS2812 灯和头部动作 |
 
@@ -32,7 +34,7 @@ StackChan 相关的东西集中在 `main/boards/m5stack/core-s3/` 和 `main/audi
 
 - **不放编译好的固件。** 自己源码编译、刷 5 个分区。也不提供合并好的 16MB 整包镜像，因为那条路径会擦 NVS。
 - **不做人脸追踪。** 是主动删掉的；拍照功能仍在。
-- **不放 Pi 侧 bridge 代码。** `main/audio/radio_stream_receiver.cc` 就是接收端契约，发送端请自己按格式实现。
+- **不放 Pi 侧电台 bridge。** 电台由 ESP32 自行拉流解码；面向上层设备的 HTTP 端点只有 `/alert` 与 `/alert/clear`。
 - **不是 CoreS3 的通用固件。** 它直接改的是 `m5stack/core-s3` 板卡目录，别拿它给裸 CoreS3 做 OTA 分发。
 
 ## 上手
